@@ -378,7 +378,8 @@ public class ScriptService : IScriptService
             catch (OperationCanceledException)
             {
                 _logService.AddLog(!ReferenceEquals(previousResult, _runs.LastResult) && _runs.LastResult?.ErrorCode == "DeviceLost"
-                    ? "手柄连接中断，脚本已终止" : "脚本已终止");
+                    ? (_deviceService.BoardConnected ? "手柄输入中断，脚本已终止" : "单片机连接中断，脚本已终止")
+                    : "脚本已终止");
             }
             catch (ScriptException ex)
             {

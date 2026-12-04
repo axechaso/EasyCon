@@ -56,6 +56,7 @@ internal static class PokeldnProtocol
         PokeldnBlueRetroStatus? blueRetro = null;
         ushort? boots = null;
         PokeldnHidCounters? counters = null;
+        PokeldnAKeyCounters? aKeyCounters = null;
         if (payload.Length > 14)
         {
             ReadOnlySpan<byte> text = payload[14..];
@@ -76,19 +77,23 @@ internal static class PokeldnProtocol
                         BinaryPrimitives.ReadUInt32LittleEndian(extension[24..]),
                         BinaryPrimitives.ReadUInt32LittleEndian(extension[28..]),
                         BinaryPrimitives.ReadUInt32LittleEndian(extension[32..]));
+                if (counters != null && extension.Length >= 48 && extension[36..40].SequenceEqual("AK\u0001\u0000"u8))
+                    aKeyCounters = new(BinaryPrimitives.ReadUInt32LittleEndian(extension[40..]),
+                        BinaryPrimitives.ReadUInt32LittleEndian(extension[44..]));
             }
         }
-        return new PokeldnStatus(payload[0] != 0, playing, version, blueRetro, boots, counters);
+        return new PokeldnStatus(payload[0] != 0, playing, version, blueRetro, boots, counters, aKeyCounters);
     }
 }
 
-internal sealed record PokeldnStatus(bool Mounted, bool Playing, string Version, PokeldnBlueRetroStatus? BlueRetro = null, ushort? Boots = null, PokeldnHidCounters? Counters = null)
+internal sealed record PokeldnStatus(bool Mounted, bool Playing, string Version, PokeldnBlueRetroStatus? BlueRetro = null, ushort? Boots = null, PokeldnHidCounters? Counters = null, PokeldnAKeyCounters? AKeyCounters = null)
 {
     internal bool InputReady => Mounted && (BlueRetro?.Ready ?? true);
 }
 
 internal sealed record PokeldnBlueRetroStatus(byte Phase, byte Fault, bool Ready, bool Drained, ushort Session, uint FaultGeneration);
 internal sealed record PokeldnHidCounters(uint RightDown, uint RightUp, uint LeftDown, uint LeftUp, uint Failed);
+internal sealed record PokeldnAKeyCounters(uint Down, uint Up);
 internal sealed record PokeldnFrame(byte Kind, byte[] Payload);
 
 /// <summary>允许串口分片、粘包和开机日志；校验失败后重新查找帧头。</summary>

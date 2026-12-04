@@ -14,7 +14,7 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
     private static readonly PendingReport Neutral = Snapshot(new SwitchReport());
     private PendingReport _lastSubmitted = Neutral;
     private PendingReport? _lastSent;
-    private long _lastSentAt;
+    private long _lastAckAt;
     private long _statusReadAt;
     private bool _inFlight;
     private volatile bool _inputReady;
@@ -32,25 +32,32 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
         public int RightUp;
         public int LeftDown;
         public int LeftUp;
+        public int ADown;
+        public int AUp;
         public byte Hat = 8;
+        public bool ADownState;
         public double MaxAckMilliseconds;
         public string? FirstFault;
         public int? FirstDivergence;
+        public int? FirstADivergence;
+        public int FirstFaultAfterAck;
 
         public void ObserveDrainedStatus(PokeldnStatus current)
         {
-            if (FirstDivergence != null || current.BlueRetro?.Drained != true
-                || Baseline.Boots != current.Boots || Baseline.Counters is not { } before
-                || current.Counters is not { } after)
+            if (current.BlueRetro?.Drained != true || Baseline.Boots != current.Boots)
                 return;
-            if (unchecked(after.RightDown - before.RightDown) != RightDown
-                || unchecked(after.RightUp - before.RightUp) != RightUp
-                || unchecked(after.LeftDown - before.LeftDown) != LeftDown
-                || unchecked(after.LeftUp - before.LeftUp) != LeftUp)
+            if (FirstDivergence == null && Baseline.Counters is { } before && current.Counters is { } after
+                && (unchecked(after.RightDown - before.RightDown) != RightDown
+                    || unchecked(after.RightUp - before.RightUp) != RightUp
+                    || unchecked(after.LeftDown - before.LeftDown) != LeftDown
+                    || unchecked(after.LeftUp - before.LeftUp) != LeftUp))
                 FirstDivergence = Sent;
+            if (FirstADivergence == null && Baseline.AKeyCounters is { } aBefore && current.AKeyCounters is { } aAfter
+                && (unchecked(aAfter.Down - aBefore.Down) != ADown || unchecked(aAfter.Up - aBefore.Up) != AUp))
+                FirstADivergence = Sent;
         }
 
-        public void Acknowledge(byte hat, double ackMilliseconds)
+        public void Acknowledge(byte hat, ushort buttons, double ackMilliseconds)
         {
             Sent++;
             MaxAckMilliseconds = Math.Max(MaxAckMilliseconds, ackMilliseconds);
@@ -58,19 +65,27 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
             if (Hat is not (>= 1 and <= 3) && hat is >= 1 and <= 3) RightDown++;
             if (Hat is >= 5 and <= 7 && hat is not (>= 5 and <= 7)) LeftUp++;
             if (Hat is not (>= 5 and <= 7) && hat is >= 5 and <= 7) LeftDown++;
+            bool aDown = (buttons & (ushort)SwitchButton.A) != 0;
+            if (aDown && !ADownState) ADown++;
+            if (!aDown && ADownState) AUp++;
+            ADownState = aDown;
             Hat = hat;
         }
 
         public string Summary(PokeldnStatus current)
         {
-            string text = $"联机核对：串口 ACK {Sent} 条（右 {RightDown}/{RightUp}，左 {LeftDown}/{LeftUp}，按下/松开；最长 ACK {MaxAckMilliseconds:F1} ms）";
+            string text = $"联机核对：串口 ACK {Sent} 条（A {ADown}/{AUp}，右 {RightDown}/{RightUp}，左 {LeftDown}/{LeftUp}，按下/松开；最长 ACK {MaxAckMilliseconds:F1} ms）";
             if (Baseline.Counters is { } before && current.Counters is { } after && Baseline.Boots == current.Boots)
                 text += $"；板端 HID 完成：右 {unchecked(after.RightDown - before.RightDown)}/{unchecked(after.RightUp - before.RightUp)}，左 {unchecked(after.LeftDown - before.LeftDown)}/{unchecked(after.LeftUp - before.LeftUp)}，发送失败 {unchecked(after.Failed - before.Failed)}";
             else
                 text += "；无同次开机的 HID 计数";
+            if (Baseline.AKeyCounters is { } aBefore && current.AKeyCounters is { } aAfter && Baseline.Boots == current.Boots)
+                text += $"，A {unchecked(aAfter.Down - aBefore.Down)}/{unchecked(aAfter.Up - aBefore.Up)}";
+            if (FirstADivergence is { } aDivergence)
+                text += $"；首次发现 A 计数差异：ACK #{aDivergence} 后";
             if (FirstDivergence is { } divergence)
                 text += $"；首次发现方向计数差异：ACK #{divergence} 后";
-            if (FirstFault != null) text += $"；首个异常在 ACK #{Sent} 后：{FirstFault}";
+            if (FirstFault != null) text += $"；首个异常在 ACK #{FirstFaultAfterAck} 后：{FirstFault}";
             return text;
         }
     }
@@ -122,8 +137,8 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
                 if (_queue.Count != 0 || _inFlight || !_inputReady) return false;
                 if (_lastSent == null) return true;
                 if (_padStatus?.BlueRetro is { } status)
-                    return _statusReadAt >= _lastSentAt && status.Drained;
-                return Stopwatch.GetElapsedTime(_lastSentAt).TotalMilliseconds >= 30;
+                    return _statusReadAt >= _lastAckAt && status.Drained;
+                return Stopwatch.GetElapsedTime(_lastAckAt).TotalMilliseconds >= 30;
             }
         }
     }
@@ -379,7 +394,6 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
                 bool expired = false;
                 bool hasWork = false;
                 PendingReport? report = null;
-                int wait = 25;
                 lock (_gate)
                 {
                     if (_queue.TryPeek(out report) && !releasePending)
@@ -389,14 +403,9 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
                         else if (_inputReady)
                         {
                             expired = Stopwatch.GetElapsedTime(report.Submitted).TotalMilliseconds >= SerialBudgetMilliseconds;
-                            if (!expired)
-                            {
-                                double hold = _lastSent == null ? 0 : Math.Min(30,
-                                    Stopwatch.GetElapsedTime(_lastSent.Submitted, report.Submitted).TotalMilliseconds);
-                                double remaining = hold - Stopwatch.GetElapsedTime(_lastSentAt).TotalMilliseconds;
-                                if (remaining <= 0) hasWork = true;
-                                else wait = Math.Max(1, (int)Math.Ceiling(remaining));
-                            }
+                            // Submission already reflects the script's timing. Reapplying the gap after
+                            // each acknowledgement turns UART round trips and status polls into cumulative lag.
+                            hasWork = !expired;
                         }
                         if (hasWork)
                         {
@@ -415,7 +424,7 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
                 }
                 if (!hasWork)
                 {
-                    if (!pollImmediately) WaitHandle.WaitAny(handles, wait);
+                    if (!pollImmediately) WaitHandle.WaitAny(handles, 25);
                     continue;
                 }
                 if (report == null)
@@ -430,9 +439,9 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
                 Send(report, token, _padStatus?.BlueRetro);
                 lock (_gate)
                 {
-                    _lastSentAt = Stopwatch.GetTimestamp();
+                    _lastAckAt = Stopwatch.GetTimestamp();
                     _lastSent = report;
-                    _trace?.Acknowledge(report.Payload[2], Stopwatch.GetElapsedTime(writeStarted, _lastSentAt).TotalMilliseconds);
+                    _trace?.Acknowledge(report.Payload[2], (ushort)(report.Payload[0] | (report.Payload[1] << 8)), Stopwatch.GetElapsedTime(writeStarted, _lastAckAt).TotalMilliseconds);
                 }
             }
             catch (Exception ex) when (ex is TimeoutException or PokeldnProtocolException or PokeldnRejectedException)
@@ -470,7 +479,11 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
         lock (_gate)
         {
             interrupted = _inputReady || force;
-            if (interrupted && _trace != null) _trace.FirstFault ??= reason;
+            if (interrupted && _trace is { FirstFault: null } trace)
+            {
+                trace.FirstFault = reason;
+                trace.FirstFaultAfterAck = trace.Sent;
+            }
             _inputReady = false;
             _queue.Clear();
             _lastSubmitted = Neutral;

@@ -52,6 +52,13 @@ public class PokeldnSerialTests
         Assert.That(PokeldnProtocol.ParseStatus([.. stock, .. extension, .. counters]).Counters,
             Is.EqualTo(new PokeldnHidCounters(50, 50, 49, 49, 1)));
         Assert.That(PokeldnProtocol.ParseStatus([.. stock, .. extension, .. counters[..^1]]).Counters, Is.Null);
+        byte[] aKeys = [0x41, 0x4B, 1, 0, 0x78, 0x56, 0x34, 0x12, 0xEF, 0xCD, 0xAB, 0x90];
+        Assert.That(PokeldnProtocol.ParseStatus([.. stock, .. extension, .. counters, .. aKeys]).AKeyCounters,
+            Is.EqualTo(new PokeldnAKeyCounters(0x12345678, 0x90ABCDEF)));
+        Assert.That(PokeldnProtocol.ParseStatus([.. stock, .. extension, .. counters]).AKeyCounters, Is.Null);
+        Assert.That(PokeldnProtocol.ParseStatus([.. stock, .. extension, .. counters, .. aKeys[..^1]]).AKeyCounters, Is.Null);
+        aKeys[2] = 2;
+        Assert.That(PokeldnProtocol.ParseStatus([.. stock, .. extension, .. counters, .. aKeys]).AKeyCounters, Is.Null);
     }
 
     [TestCase((byte)255, "-1")]

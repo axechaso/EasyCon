@@ -2,6 +2,7 @@ using EasyDevice;
 using EasyDevice.Connection;
 using EasyDevice.Connection.Pokeldn;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 
 namespace EasyCon.Device.Tests;
 
@@ -391,6 +392,47 @@ public class PokeldnConnectionTests
         finally { connection.Disconnect(); }
     }
 
+    [TestCase(30)]
+    [TestCase(50)]
+    public void OrderedSerial_SendsEveryAEdgeWithNonzeroAckAndStatusDelays(int edgeIntervalMilliseconds)
+    {
+        FakeTransport transport = new()
+        {
+            PadStatus = new(true, false, "1.3.0", new(5, 0, true, true, 7, 0),
+                Boots: 1, Counters: new(0, 0, 0, 0, 0), AKeyCounters: new(0, 0)),
+            AckDelayMilliseconds = 18,
+            StatusDelayMilliseconds = 9
+        };
+        TestSwitch device = new(new PokeldnSerialClient("test", transport));
+        try
+        {
+            Assert.That(device.TryConnect("fake"), Is.EqualTo(NintendoSwitch.ConnectResult.Success));
+            Assert.That(SpinWait.SpinUntil(() => device.InputReady, 2000), Is.True);
+            device.StartInputTrace();
+            ECKey a = ECKeyUtil.Button(SwitchButton.A);
+            Stopwatch schedule = Stopwatch.StartNew();
+            for (int edge = 0; edge < 200; edge++)
+            {
+                TimeSpan due = TimeSpan.FromMilliseconds(edge * edgeIntervalMilliseconds);
+                while (schedule.Elapsed < due)
+                    Thread.Sleep(1);
+                if (edge % 2 == 0) device.Down(a);
+                else device.Up(a);
+                Assert.That(device.InputReady, Is.True, $"Input interrupted after submitting edge {edge}");
+            }
+
+            Assert.That(SpinWait.SpinUntil(() => device.ReportsDrained, 3000), Is.True);
+            byte[][] reports = transport.Reports.ToArray();
+            Assert.That(reports.Select(report => report[0]),
+                Is.EqualTo(Enumerable.Range(0, 200).Select(edge => edge % 2 == 0 ? (byte)SwitchButton.A : (byte)0)));
+            string? summary = device.EndInputTrace();
+            Assert.That(summary, Does.Contain("串口 ACK 200 条（A 100/100"));
+            Assert.That(summary, Does.Contain("板端 HID 完成：右 0/0，左 0/0，发送失败 0，A 100/100"));
+            Assert.That(summary, Does.Not.Contain("计数差异"));
+        }
+        finally { device.Disconnect(); }
+    }
+
     private sealed class TestWaitClock : TimeProvider
     {
         private long _now;
@@ -406,6 +448,9 @@ public class PokeldnConnectionTests
         public bool Disconnected { get; private set; }
         public volatile bool FailStatus;
         public volatile bool BlockWrites;
+        public int AckDelayMilliseconds;
+        public int StatusDelayMilliseconds;
+        private bool _aDown;
         public ManualResetEventSlim WriteEntered { get; } = new(false);
         public ManualResetEventSlim AllowWrite { get; } = new(false);
         public int ConnectTimeoutMilliseconds => 2000;
@@ -422,6 +467,7 @@ public class PokeldnConnectionTests
         }
         public PokeldnStatus GetStatus(CancellationToken token)
         {
+            SimulateSerialDelay(StatusDelayMilliseconds);
             if (FailStatus) throw new IOException("unplugged");
             if (Interlocked.Decrement(ref StatusTimeouts) >= 0) throw new TimeoutException("status timeout");
             return PadStatus;
@@ -438,8 +484,28 @@ public class PokeldnConnectionTests
                 WriteEntered.Set();
                 AllowWrite.Wait(token);
             }
+            SimulateSerialDelay(AckDelayMilliseconds);
+            if (PadStatus.AKeyCounters is { } counters)
+            {
+                bool aDown = (report[0] & (byte)SwitchButton.A) != 0;
+                PadStatus = PadStatus with
+                {
+                    AKeyCounters = new(counters.Down + (aDown && !_aDown ? 1u : 0u),
+                        counters.Up + (!aDown && _aDown ? 1u : 0u))
+                };
+                _aDown = aDown;
+            }
             Reports.Add(report);
         }
+        private static void SimulateSerialDelay(int milliseconds)
+        {
+            if (milliseconds == 0) return;
+            // A Windows scheduler tick can round an 18 ms sleep beyond the 30 ms input period.
+            Stopwatch delay = Stopwatch.StartNew();
+            while (delay.ElapsedMilliseconds < milliseconds)
+                Thread.SpinWait(64);
+        }
+
         public void Stop(CancellationToken token)
         {
             if (Interlocked.Decrement(ref StopRefusals) >= 0) throw new PokeldnRejectedException(-2);
