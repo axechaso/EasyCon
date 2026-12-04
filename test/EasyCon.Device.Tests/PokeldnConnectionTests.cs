@@ -17,6 +17,7 @@ public class PokeldnConnectionTests
         {
             Assert.That(device.TryConnect("fake"), Is.EqualTo(NintendoSwitch.ConnectResult.Success));
             Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0000088080808000")));
+            Assert.That(SpinWait.SpinUntil(() => device.InputReady, 2000), Is.True);
             device.Down(ECKeyUtil.Button(SwitchButton.A));
             Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0400088080808000")));
             device.LeftDirection(DirectionKey.Up, true);
@@ -44,6 +45,7 @@ public class PokeldnConnectionTests
         try
         {
             transport.TakeReport();
+            Assert.That(SpinWait.SpinUntil(() => device.InputReady, 2000), Is.True);
             ECKey key = ECKeyUtil.Button(SwitchButton.A);
             device.Down(key);
             device.Up(key);
@@ -72,22 +74,20 @@ public class PokeldnConnectionTests
         Assert.That(device.TryConnect("fake"), Is.EqualTo(NintendoSwitch.ConnectResult.Success));
         try
         {
-            transport.TakeReport();
             Assert.That(device.IsConnected(), Is.True);
             Assert.That(device.InputReady, Is.False);
             device.Down(ECKeyUtil.Button(SwitchButton.A));
             Assert.That(transport.Reports.TryTake(out _, 70), Is.False);
             transport.PadStatus = new(true, false, "1.3.0", new(5, 0, true, true, 5, 0));
             Assert.That(SpinWait.SpinUntil(() => device.InputReady, 2000), Is.True);
-            Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0000088080808000")));
+            Assert.That(transport.Reports.TryTake(out _, 70), Is.False, "Extended STOP needs no duplicate neutral report");
             device.Down(ECKeyUtil.Button(SwitchButton.B));
             Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0200088080808000050000000000")));
 
             transport.PadStatus = new(true, false, "1.3.0", new(5, 6, true, true, 6, 1));
             Assert.That(lost.Wait(2000), Is.True, "Session replacement must interrupt even if mounted never appeared false");
-            Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0000088080808000")));
             Assert.That(SpinWait.SpinUntil(() => device.InputReady, 2000), Is.True);
-            transport.TakeReport();
+            Assert.That(transport.Reports.TryTake(out _, 70), Is.False);
             device.Down(ECKeyUtil.Button(SwitchButton.A));
             Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0400088080808000060001000000")));
         }
@@ -105,6 +105,7 @@ public class PokeldnConnectionTests
         try
         {
             transport.TakeReport();
+            Assert.That(SpinWait.SpinUntil(() => device.InputReady, 2000), Is.True);
             transport.BlockWrites = true;
             device.Down(ECKeyUtil.Button(SwitchButton.A));
             Assert.That(transport.WriteEntered.Wait(2000), Is.True);
@@ -133,6 +134,7 @@ public class PokeldnConnectionTests
         {
             Assert.That(device.TryConnect("fake"), Is.EqualTo(NintendoSwitch.ConnectResult.Success));
             transport.TakeReport();
+            Assert.That(SpinWait.SpinUntil(() => device.InputReady, 2000), Is.True);
             transport.BlockWrites = true;
             Task<bool> confirmed = device.ResetAndWaitForWriteAsync(TimeSpan.FromSeconds(3));
             Assert.That(transport.WriteEntered.Wait(2000), Is.True);
@@ -316,6 +318,87 @@ public class PokeldnConnectionTests
         public override void ClearQueue() { }
     }
 
+    [Test]
+    public void SerialWait_MissingResponsesAndRefusedStopKeepTheSameComAndElapsedWait()
+    {
+        TestWaitClock clock = new();
+        FakeTransport transport = new()
+        {
+            PadStatus = new(false, false, "1.3.0", new(3, 0, false, false, 7, 0)),
+            StopRefusals = 2,
+            StatusTimeouts = 2
+        };
+        using ManualResetEventSlim interrupted = new(false);
+        PokeldnConnection connection = new("test", transport, orderedSerial: true, waitClock: clock);
+        connection.InputStateChanged += fault => { if (fault) interrupted.Set(); };
+        connection.Connect();
+        try
+        {
+            Assert.That(SpinWait.SpinUntil(() => connection.CurrentStatus == Status.Connected, 2000), Is.True);
+            clock.AdvanceSeconds(73);
+            Assert.That(SpinWait.SpinUntil(() => connection.InputStatus?.Contains("已等 73 秒") == true, 3000), Is.True);
+            clock.AdvanceSeconds(49);
+            Assert.That(SpinWait.SpinUntil(() => connection.InputStatus?.Contains("回连超过 120 秒") == true, 3000), Is.True);
+            Assert.That(connection.InputReady, Is.False);
+            Assert.That(interrupted.IsSet, Is.False);
+            transport.PadStatus = new(true, false, "1.3.0", new(5, 0, true, false, 8, 0));
+            Assert.That(SpinWait.SpinUntil(() => connection.InputStatus?.Contains("串口中立") == true, 3000), Is.True);
+            Assert.That(connection.InputReady, Is.False);
+            transport.PadStatus = transport.PadStatus with { BlueRetro = new(5, 0, true, true, 8, 0) };
+            Assert.That(SpinWait.SpinUntil(() => connection.InputReady, 3000), Is.True);
+            Assert.That(transport.Connects, Is.EqualTo(1));
+            Assert.That(transport.Reports.Count, Is.Zero);
+        }
+        finally { connection.Disconnect(); }
+    }
+
+    [Test]
+    public void GuardRefusal_InterruptsOnceAndNeverReplaysTheUnacknowledgedReport()
+    {
+        FakeTransport transport = new() { PadStatus = new(true, false, "1.3.0", new(5, 0, true, true, 7, 0)) };
+        PokeldnConnection connection = new("test", transport, orderedSerial: true);
+        using ManualResetEventSlim interrupted = new(false);
+        int losses = 0;
+        connection.InputStateChanged += fault =>
+        {
+            if (fault)
+            {
+                Interlocked.Increment(ref losses);
+                interrupted.Set();
+            }
+        };
+        connection.Connect();
+        try
+        {
+            Assert.That(SpinWait.SpinUntil(() => connection.InputReady, 3000), Is.True);
+            transport.StatusOnRefusal = transport.PadStatus with { BlueRetro = new(5, 6, true, true, 8, 1) };
+            transport.ReportRefusals = 1;
+            connection.WriteReport(new SwitchReport { HAT = 2 });
+            Assert.That(interrupted.Wait(3000), Is.True);
+            Assert.That(SpinWait.SpinUntil(() => connection.InputReady, 3000), Is.True);
+            Assert.That(connection.CurrentStatus, Is.EqualTo(Status.Connected));
+            Assert.That(losses, Is.EqualTo(1));
+            Assert.That(transport.Reports.Count, Is.Zero);
+            connection.StartInputTrace();
+            foreach (byte hat in new byte[] { 2, 8, 6, 8 })
+            {
+                connection.WriteReport(new SwitchReport { HAT = hat });
+                Assert.That(transport.TakeReport()[2], Is.EqualTo(hat));
+            }
+            Assert.That(SpinWait.SpinUntil(() => connection.ReportsDrained, 3000), Is.True);
+            Assert.That(connection.EndInputTrace(), Does.Contain("右 1/1，左 1/1"));
+        }
+        finally { connection.Disconnect(); }
+    }
+
+    private sealed class TestWaitClock : TimeProvider
+    {
+        private long _now;
+        public override long TimestampFrequency => 1;
+        public override long GetTimestamp() => Interlocked.Read(ref _now);
+        public void AdvanceSeconds(int seconds) => Interlocked.Add(ref _now, seconds);
+    }
+
     private sealed class FakeTransport : IPokeldnTransport
     {
         public BlockingCollection<byte[]> Reports { get; } = new();
@@ -327,11 +410,29 @@ public class PokeldnConnectionTests
         public ManualResetEventSlim AllowWrite { get; } = new(false);
         public int ConnectTimeoutMilliseconds => 2000;
         public volatile PokeldnStatus PadStatus = new(true, false, "1.3.0");
-        public PokeldnStatus Connect(CancellationToken token) => PadStatus;
+        public int StopRefusals;
+        public int StatusTimeouts;
+        public int ReportRefusals;
+        public PokeldnStatus? StatusOnRefusal;
+        public int Connects { get; private set; }
+        public PokeldnStatus Connect(CancellationToken token)
+        {
+            Connects++;
+            return PadStatus;
+        }
         public PokeldnStatus GetStatus(CancellationToken token)
-            => FailStatus ? throw new IOException("unplugged") : PadStatus;
+        {
+            if (FailStatus) throw new IOException("unplugged");
+            if (Interlocked.Decrement(ref StatusTimeouts) >= 0) throw new TimeoutException("status timeout");
+            return PadStatus;
+        }
         public void SendReport(byte[] report, CancellationToken token)
         {
+            if (Interlocked.Decrement(ref ReportRefusals) >= 0)
+            {
+                if (StatusOnRefusal != null) PadStatus = StatusOnRefusal;
+                throw new PokeldnRejectedException(-2);
+            }
             if (BlockWrites)
             {
                 WriteEntered.Set();
@@ -339,7 +440,11 @@ public class PokeldnConnectionTests
             }
             Reports.Add(report);
         }
-        public void Stop(CancellationToken token) => Stops++;
+        public void Stop(CancellationToken token)
+        {
+            if (Interlocked.Decrement(ref StopRefusals) >= 0) throw new PokeldnRejectedException(-2);
+            Stops++;
+        }
         public void Disconnect(CancellationToken token) => Disconnected = true;
         public void Dispose() { }
         public byte[] TakeReport()

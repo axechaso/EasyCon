@@ -22,6 +22,8 @@ public abstract class IConnection
     public virtual bool InputReady => CurrentStatus == Status.Connected;
     public virtual string? InputStatus => null;
     public virtual bool ReportsDrained => true;
+    public virtual void StartInputTrace() { }
+    public virtual string? EndInputTrace() => null;
 
     protected void NotifyInputStateChanged(bool interrupted) => InputStateChanged?.Invoke(interrupted);
     protected void NotifyInputReleased() => InputReleased?.Invoke();

@@ -31,6 +31,8 @@ public class PokeldnSerialClient : IConnection
     public override string? FirmwareVersion => _connection.FirmwareVersion;
     public override bool UsesOrderedReports => true;
     public override bool InputReady => _connection.InputReady;
+    public override void StartInputTrace() => _connection.StartInputTrace();
+    public override string? EndInputTrace() => _connection.EndInputTrace();
     public override bool ReportsDrained => _connection.ReportsDrained;
     public override string? InputStatus => _connection.InputStatus;
     public override bool? ConsoleConnected => _connection.ConsoleConnected;

@@ -279,6 +279,7 @@ public class ScriptService : IScriptService
         // 的状态复位）整体不执行，IsRunning 将永久卡死。取消只经 session.Run(token) 生效。
         Task.Run(() =>
         {
+            IControllerSession? trace = null;
             try
             {
                 var (session, labels) = compile();
@@ -339,6 +340,11 @@ public class ScriptService : IScriptService
                 if (needImageRecognition) _captureService.SetCaptureProperties(1920, 1080);
                 _runs.Run("ecs", sourcePath, hasKeyAction, token, scope =>
                 {
+                    if (hasKeyAction)
+                    {
+                        trace = _deviceService.GetDevice();
+                        trace?.StartInputTrace();
+                    }
                     bool highResolutionTiming = HighResolutionTiming;
                     var frameDelegate = FrameDelegateFactory.CreateFrame(() => scope.AcquireFrame(_captureService.AcquireLatestFrame));
                     using MaaVisionService? vision = generation == null ? null : new(generation,
@@ -388,6 +394,7 @@ public class ScriptService : IScriptService
             }
             finally
             {
+                if (trace?.EndInputTrace() is { } summary) _logService.AddLog(summary);
                 // OCR/推理原生资源的释放已由 CapabilityLease 在 try 作用域内完成，
                 // 此处只收尾设备状态与运行标志。
 

@@ -50,11 +50,12 @@ internal static class PokeldnProtocol
     internal static PokeldnStatus ParseStatus(ReadOnlySpan<byte> payload)
     {
         if (payload.Length < 5 || payload[0] > 1 || (payload.Length > 5 && payload.Length < 14))
-            throw new IOException("pokeldn-pad 返回了无效的状态报文。");
+            throw new PokeldnProtocolException("pokeldn-pad 返回了无效的状态报文。");
         bool playing = payload.Length >= 14 && payload[5] != 0;
         string version = "";
         PokeldnBlueRetroStatus? blueRetro = null;
         ushort? boots = null;
+        PokeldnHidCounters? counters = null;
         if (payload.Length > 14)
         {
             ReadOnlySpan<byte> text = payload[14..];
@@ -69,18 +70,25 @@ internal static class PokeldnProtocol
                     blueRetro = new(extension[3], extension[4], (extension[5] & 1) != 0, (extension[5] & 2) != 0,
                         BinaryPrimitives.ReadUInt16LittleEndian(extension[6..]),
                         BinaryPrimitives.ReadUInt32LittleEndian(extension[8..]));
+                if (blueRetro != null && extension.Length >= 36 && extension[12..16].SequenceEqual("HD\u0001\u0000"u8))
+                    counters = new(BinaryPrimitives.ReadUInt32LittleEndian(extension[16..]),
+                        BinaryPrimitives.ReadUInt32LittleEndian(extension[20..]),
+                        BinaryPrimitives.ReadUInt32LittleEndian(extension[24..]),
+                        BinaryPrimitives.ReadUInt32LittleEndian(extension[28..]),
+                        BinaryPrimitives.ReadUInt32LittleEndian(extension[32..]));
             }
         }
-        return new PokeldnStatus(payload[0] != 0, playing, version, blueRetro, boots);
+        return new PokeldnStatus(payload[0] != 0, playing, version, blueRetro, boots, counters);
     }
 }
 
-internal sealed record PokeldnStatus(bool Mounted, bool Playing, string Version, PokeldnBlueRetroStatus? BlueRetro = null, ushort? Boots = null)
+internal sealed record PokeldnStatus(bool Mounted, bool Playing, string Version, PokeldnBlueRetroStatus? BlueRetro = null, ushort? Boots = null, PokeldnHidCounters? Counters = null)
 {
     internal bool InputReady => Mounted && (BlueRetro?.Ready ?? true);
 }
 
 internal sealed record PokeldnBlueRetroStatus(byte Phase, byte Fault, bool Ready, bool Drained, ushort Session, uint FaultGeneration);
+internal sealed record PokeldnHidCounters(uint RightDown, uint RightUp, uint LeftDown, uint LeftUp, uint Failed);
 internal sealed record PokeldnFrame(byte Kind, byte[] Payload);
 
 /// <summary>允许串口分片、粘包和开机日志；校验失败后重新查找帧头。</summary>

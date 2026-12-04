@@ -30,6 +30,8 @@ public sealed class MaaControllerSession : IControllerSession
     }
 
     public bool InputConnected => _pad.IsConnected;
+    public void StartInputTrace() => _pad.StartInputTrace();
+    public string? EndInputTrace() => _pad.EndInputTrace();
     public bool BoardConnected => _pad.BoardConnected;
     public string? PreferredPokeldnPort { get => _pad.PreferredPokeldnPort; set => _pad.PreferredPokeldnPort = value; }
     public string? InputStatus => _pad.InputStatus;

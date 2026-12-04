@@ -18,6 +18,8 @@ public partial class NintendoSwitch
     public string? FirmwareVersion => clientCon?.FirmwareVersion;
     public bool InputReady => clientCon?.InputReady == true;
     public bool HasOrderedReports => clientCon?.UsesOrderedReports == true;
+    public void StartInputTrace() => clientCon?.StartInputTrace();
+    public string? EndInputTrace() => clientCon?.EndInputTrace();
     public bool ReportsDrained => clientCon?.ReportsDrained == true;
     public string? InputStatus => clientCon?.InputStatus;
     public event Action<bool>? InputStateChanged;

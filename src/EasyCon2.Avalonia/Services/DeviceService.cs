@@ -101,6 +101,7 @@ public class DeviceService : IDeviceService, IDisposable
 
     public string? AutoConnect()
     {
+        if (BoardConnected) return _nintendoSwitch.InputEndpoint;
         var ports = GetAvailablePorts();
         foreach (var port in ports)
         {
@@ -185,7 +186,8 @@ public class DeviceService : IDeviceService, IDisposable
             {
                 ConnectionLost?.Invoke();
                 ConnectionStateChanged?.Invoke();
-                _logService.AddLog("单片机已从外部断开");
+                string? error = _nintendoSwitch.LastConnectionError;
+                _logService.AddLog(string.IsNullOrEmpty(error) ? "单片机串口已断开" : $"单片机串口已断开（{error}）");
             });
         }
     }

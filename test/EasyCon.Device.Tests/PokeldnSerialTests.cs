@@ -48,6 +48,10 @@ public class PokeldnSerialTests
         PokeldnStatus ready = PokeldnProtocol.ParseStatus([.. stock, .. extension]);
         Assert.That(ready.InputReady, Is.True);
         Assert.That(ready.BlueRetro!.Drained, Is.True);
+        byte[] counters = [0x48, 0x44, 1, 0, 50, 0, 0, 0, 50, 0, 0, 0, 49, 0, 0, 0, 49, 0, 0, 0, 1, 0, 0, 0];
+        Assert.That(PokeldnProtocol.ParseStatus([.. stock, .. extension, .. counters]).Counters,
+            Is.EqualTo(new PokeldnHidCounters(50, 50, 49, 49, 1)));
+        Assert.That(PokeldnProtocol.ParseStatus([.. stock, .. extension, .. counters[..^1]]).Counters, Is.Null);
     }
 
     [TestCase((byte)255, "-1")]
@@ -57,7 +61,7 @@ public class PokeldnSerialTests
         using FirmwarePort port = new() { Result = result };
         using PokeldnSerialTransport transport = new(port);
         transport.Connect(CancellationToken.None);
-        IOException? error = Assert.Throws<IOException>(() => transport.Stop(CancellationToken.None));
+        IOException? error = Assert.Throws<PokeldnRejectedException>(() => transport.Stop(CancellationToken.None));
         Assert.That(error!.Message, Does.Contain(message));
     }
 

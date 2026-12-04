@@ -49,6 +49,8 @@ internal sealed class PadSession : IDisposable
 
     public bool IsConnected => _ready && _device.InputReady;
     public bool BoardConnected => _device.IsConnected();
+    public void StartInputTrace() => _device.StartInputTrace();
+    public string? EndInputTrace() => _device.EndInputTrace();
     public bool HasOrderedReports => _device.HasOrderedReports;
     public string? PreferredPokeldnPort { get => _device.PreferredPokeldnPort; set => _device.PreferredPokeldnPort = value; }
     public string? InputStatus => _device.InputStatus;
@@ -149,7 +151,7 @@ internal sealed class PadSession : IDisposable
                 }
                 Endpoint = endpoint;
                 HeldByUser = true;
-                _ready = Release(owner);
+                _ready = _device.HasOrderedReports || Release(owner);
                 if (_device.HasOrderedReports) InputStateChanged?.Invoke(false);
                 return new(command.RequestId, true, Completion: _ready ? InputCompletion.Written : InputCompletion.Accepted,
                     Value: (_ready ? ControllerConnectResult.Success : ControllerConnectResult.ReleaseUnconfirmed).ToString());

@@ -3,12 +3,14 @@ using System.Diagnostics;
 namespace EasyDevice.Connection.Pokeldn;
 
 /// <summary>串行请求/ACK、状态轮询和停止释放共用一条工作循环，不在 UI 线程进行 I/O。</summary>
-internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport transport, bool orderedSerial = false) : IConnection
+internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport transport, bool orderedSerial = false, TimeProvider? waitClock = null) : IConnection
 {
     private readonly object _gate = new();
+    private readonly TimeProvider _waitClock = waitClock ?? TimeProvider.System;
     private sealed record PendingReport(byte[] Payload, byte[] Packed, long Submitted);
     private const int SerialQueueCapacity = 32;
     private const int SerialBudgetMilliseconds = 120;
+    private const int BlueRetroWaitSeconds = 120;
     private static readonly PendingReport Neutral = Snapshot(new SwitchReport());
     private PendingReport _lastSubmitted = Neutral;
     private PendingReport? _lastSent;
@@ -19,6 +21,78 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
     private volatile string? _inputStatus;
     private string? _inputFault;
     private long _waitingSince;
+    private string? _serialIssue;
+    private SerialTrace? _trace;
+
+    private sealed class SerialTrace(PokeldnStatus baseline)
+    {
+        public PokeldnStatus Baseline { get; } = baseline;
+        public int Sent;
+        public int RightDown;
+        public int RightUp;
+        public int LeftDown;
+        public int LeftUp;
+        public byte Hat = 8;
+        public double MaxAckMilliseconds;
+        public string? FirstFault;
+        public int? FirstDivergence;
+
+        public void ObserveDrainedStatus(PokeldnStatus current)
+        {
+            if (FirstDivergence != null || current.BlueRetro?.Drained != true
+                || Baseline.Boots != current.Boots || Baseline.Counters is not { } before
+                || current.Counters is not { } after)
+                return;
+            if (unchecked(after.RightDown - before.RightDown) != RightDown
+                || unchecked(after.RightUp - before.RightUp) != RightUp
+                || unchecked(after.LeftDown - before.LeftDown) != LeftDown
+                || unchecked(after.LeftUp - before.LeftUp) != LeftUp)
+                FirstDivergence = Sent;
+        }
+
+        public void Acknowledge(byte hat, double ackMilliseconds)
+        {
+            Sent++;
+            MaxAckMilliseconds = Math.Max(MaxAckMilliseconds, ackMilliseconds);
+            if (Hat is >= 1 and <= 3 && hat is not (>= 1 and <= 3)) RightUp++;
+            if (Hat is not (>= 1 and <= 3) && hat is >= 1 and <= 3) RightDown++;
+            if (Hat is >= 5 and <= 7 && hat is not (>= 5 and <= 7)) LeftUp++;
+            if (Hat is not (>= 5 and <= 7) && hat is >= 5 and <= 7) LeftDown++;
+            Hat = hat;
+        }
+
+        public string Summary(PokeldnStatus current)
+        {
+            string text = $"联机核对：串口 ACK {Sent} 条（右 {RightDown}/{RightUp}，左 {LeftDown}/{LeftUp}，按下/松开；最长 ACK {MaxAckMilliseconds:F1} ms）";
+            if (Baseline.Counters is { } before && current.Counters is { } after && Baseline.Boots == current.Boots)
+                text += $"；板端 HID 完成：右 {unchecked(after.RightDown - before.RightDown)}/{unchecked(after.RightUp - before.RightUp)}，左 {unchecked(after.LeftDown - before.LeftDown)}/{unchecked(after.LeftUp - before.LeftUp)}，发送失败 {unchecked(after.Failed - before.Failed)}";
+            else
+                text += "；无同次开机的 HID 计数";
+            if (FirstDivergence is { } divergence)
+                text += $"；首次发现方向计数差异：ACK #{divergence} 后";
+            if (FirstFault != null) text += $"；首个异常在 ACK #{Sent} 后：{FirstFault}";
+            return text;
+        }
+    }
+
+    public override void StartInputTrace()
+    {
+        lock (_gate)
+        {
+            if (orderedSerial && _padStatus is { } status)
+                _trace = new(status);
+        }
+    }
+
+    public override string? EndInputTrace()
+    {
+        lock (_gate)
+        {
+            SerialTrace? trace = _trace;
+            _trace = null;
+            return trace != null && _padStatus is { } status ? trace.Summary(status) : null;
+        }
+    }
     private readonly Queue<PendingReport?> _queue = new();
     private readonly AutoResetEvent _wake = new(false);
     private readonly CancellationTokenSource _cancel = new();
@@ -157,22 +231,19 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
             CancellationToken token = _cancel.Token;
             _padStatus = transport.Connect(token);
             opened = true;
-            Release(token);
             if (orderedSerial)
             {
-                _padStatus = transport.GetStatus(token);
-                _waitingSince = Stopwatch.GetTimestamp();
-                _inputReady = _padStatus.InputReady && !_padStatus.Playing;
+                _waitingSince = _waitClock.GetTimestamp();
                 UpdateSerialStatus(_padStatus, null);
-            }
-            token.ThrowIfCancellationRequested();
-            CurrentStatus = Status.Connected;
-            if (orderedSerial)
-            {
+                token.ThrowIfCancellationRequested();
+                CurrentStatus = Status.Connected;
                 RunOrderedSerial(token);
                 return;
             }
 
+            Release(token);
+            token.ThrowIfCancellationRequested();
+            CurrentStatus = Status.Connected;
             Stopwatch poll = Stopwatch.StartNew();
             while (Volatile.Read(ref _disconnected) == 0 && !token.IsCancellationRequested)
             {
@@ -215,7 +286,7 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
                 using CancellationTokenSource release = new(TimeSpan.FromSeconds(2));
                 try { transport.Stop(release.Token); }
                 catch (Exception ex) { Debug.WriteLine(ex); }
-                try { transport.SendReport(PokeldnProtocol.EncodeReport(new SwitchReport()), release.Token); }
+                try { if (!orderedSerial || _padStatus?.BlueRetro == null) transport.SendReport(Neutral.Payload, release.Token); }
                 catch (Exception ex) { Debug.WriteLine(ex); }
                 try { transport.Disconnect(release.Token); }
                 catch (Exception ex) { Debug.WriteLine(ex); }
@@ -229,108 +300,149 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
     {
         Stopwatch poll = Stopwatch.StartNew();
         WaitHandle[] handles = [_wake, token.WaitHandle];
+        bool sawExtendedStatus = _padStatus!.BlueRetro != null;
+        bool releasePending = true;
+        bool stopAcknowledged = false;
+        bool pollImmediately = true;
         while (Volatile.Read(ref _disconnected) == 0 && !token.IsCancellationRequested)
         {
-            string? fault;
-            lock (_gate)
-            {
-                fault = _inputFault;
-                _inputFault = null;
-            }
-
-            if (fault != null)
-                InterruptSerial(fault, token);
-
-            if (poll.ElapsedMilliseconds >= 200)
-            {
-                PokeldnStatus previous = _padStatus!;
-                PokeldnStatus current = transport.GetStatus(token);
-                lock (_gate)
-                {
-                    Volatile.Write(ref _padStatus, current);
-                    _statusReadAt = Stopwatch.GetTimestamp();
-                }
-                string? changed = GetHardwareInterruption(previous, current);
-                if (_inputReady && (changed != null || !current.InputReady))
-                    InterruptSerial(changed ?? "BlueRetro 已断开", token);
-                else if (!_inputReady && current.InputReady && !current.Playing && changed == null)
-                {
-                    Release(token);
-                    PokeldnStatus confirmed = transport.GetStatus(token);
-                    Volatile.Write(ref _padStatus, confirmed);
-                    lock (_gate)
-                    {
-                        if (_inputFault == null && confirmed.InputReady && !confirmed.Playing
-                            && GetHardwareInterruption(current, confirmed) == null)
-                            _inputReady = true;
-                    }
-                }
-                else if (_inputReady && current.Playing)
-                    InterruptSerial("检测到板载宏开始播放", token);
-
-                UpdateSerialStatus(_padStatus!, null);
-                poll.Restart();
-            }
-
-            bool expired = false;
-            bool hasWork = false;
-            PendingReport? report = null;
-            int wait = 25;
-            lock (_gate)
-            {
-                if (_queue.TryPeek(out report))
-                {
-                    if (report == null)
-                        hasWork = true;
-                    else if (_inputReady)
-                    {
-                        expired = Stopwatch.GetElapsedTime(report.Submitted).TotalMilliseconds >= SerialBudgetMilliseconds;
-                        if (!expired)
-                        {
-                            // 延迟恢复后仍按原来的边沿间隔发送，避免把积压按键连发。
-                            double hold = _lastSent == null ? 0 : Math.Min(30,
-                                Stopwatch.GetElapsedTime(_lastSent.Submitted, report.Submitted).TotalMilliseconds);
-                            double remaining = hold - Stopwatch.GetElapsedTime(_lastSentAt).TotalMilliseconds;
-                            if (remaining <= 0) hasWork = true;
-                            else wait = Math.Max(1, (int)Math.Ceiling(remaining));
-                        }
-                    }
-                    if (hasWork)
-                    {
-                        _queue.Dequeue();
-                        _inFlight = true;
-                    }
-                }
-            }
-
-            if (expired)
-            {
-                InterruptSerial("电脑端报告已超过 120 ms 时序预算", token);
-                continue;
-            }
-            if (!hasWork)
-            {
-                WaitHandle.WaitAny(handles, wait);
-                continue;
-            }
-
             try
             {
-                if (report == null)
-                    Release(token);
-                else
+                string? fault;
+                lock (_gate)
                 {
-                    Send(report, token, _padStatus?.BlueRetro);
+                    fault = _inputFault;
+                    _inputFault = null;
+                }
+
+                if (fault != null)
+                {
+                    InterruptSerial(fault, force: true);
+                    releasePending = true;
+                    stopAcknowledged = false;
+                }
+
+                if (pollImmediately || poll.ElapsedMilliseconds >= 200)
+                {
+                    pollImmediately = false;
+                    PokeldnStatus previous = _padStatus!;
+                    PokeldnStatus current = transport.GetStatus(token);
+                    if (sawExtendedStatus && current.BlueRetro == null)
+                        throw new PokeldnProtocolException("缺少已协商的 BlueRetro 状态扩展");
+                    sawExtendedStatus |= current.BlueRetro != null;
                     lock (_gate)
                     {
-                        _lastSentAt = Stopwatch.GetTimestamp();
-                        _lastSent = report;
+                        Volatile.Write(ref _padStatus, current);
+                        _statusReadAt = Stopwatch.GetTimestamp();
+                        if (_inputReady && !releasePending) _trace?.ObserveDrainedStatus(current);
+                    }
+                    string? changed = GetHardwareInterruption(previous, current);
+                    if (_inputReady && (changed != null || !current.InputReady || current.Playing))
+                    {
+                        InterruptSerial(changed ?? (current.Playing ? "检测到板载宏开始播放" : "BlueRetro 已断开"));
+                        releasePending = true;
+                        stopAcknowledged = false;
+                    }
+                    else if (changed != null)
+                    {
+                        releasePending = true;
+                        stopAcknowledged = false;
+                    }
+
+                    _serialIssue = null;
+                    if (releasePending && !stopAcknowledged)
+                    {
+                        // STATUS fences a late ACK from a timed-out command before another command is sent.
+                        transport.Stop(token);
+                        if (current.BlueRetro == null) Send(Neutral, token);
+                        stopAcknowledged = true;
+                        pollImmediately = true;
+                    }
+                    else if (releasePending && current.InputReady && !current.Playing
+                        && (current.BlueRetro?.Drained ?? true))
+                    {
+                        lock (_gate)
+                        {
+                            if (_inputFault == null)
+                            {
+                                releasePending = false;
+                                _inputReady = true;
+                                _lastSent = null;
+                            }
+                        }
+                        if (!releasePending) NotifyInputReleased();
+                    }
+                    UpdateSerialStatus(current, null);
+                    poll.Restart();
+                }
+
+                bool expired = false;
+                bool hasWork = false;
+                PendingReport? report = null;
+                int wait = 25;
+                lock (_gate)
+                {
+                    if (_queue.TryPeek(out report) && !releasePending)
+                    {
+                        if (report == null)
+                            hasWork = true;
+                        else if (_inputReady)
+                        {
+                            expired = Stopwatch.GetElapsedTime(report.Submitted).TotalMilliseconds >= SerialBudgetMilliseconds;
+                            if (!expired)
+                            {
+                                double hold = _lastSent == null ? 0 : Math.Min(30,
+                                    Stopwatch.GetElapsedTime(_lastSent.Submitted, report.Submitted).TotalMilliseconds);
+                                double remaining = hold - Stopwatch.GetElapsedTime(_lastSentAt).TotalMilliseconds;
+                                if (remaining <= 0) hasWork = true;
+                                else wait = Math.Max(1, (int)Math.Ceiling(remaining));
+                            }
+                        }
+                        if (hasWork)
+                        {
+                            _queue.Dequeue();
+                            _inFlight = true;
+                        }
                     }
                 }
+
+                if (expired)
+                {
+                    InterruptSerial("电脑端报告已超过 120 ms 时序预算");
+                    releasePending = true;
+                    stopAcknowledged = false;
+                    continue;
+                }
+                if (!hasWork)
+                {
+                    if (!pollImmediately) WaitHandle.WaitAny(handles, wait);
+                    continue;
+                }
+                if (report == null)
+                {
+                    pollImmediately = true;
+                    releasePending = true;
+                    stopAcknowledged = false;
+                    continue;
+                }
+
+                long writeStarted = Stopwatch.GetTimestamp();
+                Send(report, token, _padStatus?.BlueRetro);
+                lock (_gate)
+                {
+                    _lastSentAt = Stopwatch.GetTimestamp();
+                    _lastSent = report;
+                    _trace?.Acknowledge(report.Payload[2], Stopwatch.GetElapsedTime(writeStarted, _lastSentAt).TotalMilliseconds);
+                }
             }
-            catch (PokeldnRejectedException ex) when (report != null)
+            catch (Exception ex) when (ex is TimeoutException or PokeldnProtocolException or PokeldnRejectedException)
             {
-                InterruptSerial(ex.Message, token);
+                _serialIssue = ex.Message;
+                InterruptSerial(ex.Message);
+                releasePending = true;
+                stopAcknowledged = false;
+                poll.Restart();
+                WaitHandle.WaitAny(handles, 200);
             }
             finally
             {
@@ -352,17 +464,20 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
         return FaultText(next.Fault);
     }
 
-    private void InterruptSerial(string reason, CancellationToken token)
+    private void InterruptSerial(string reason, bool force = false)
     {
+        bool interrupted;
         lock (_gate)
         {
+            interrupted = _inputReady || force;
+            if (interrupted && _trace != null) _trace.FirstFault ??= reason;
             _inputReady = false;
             _queue.Clear();
             _lastSubmitted = Neutral;
         }
-        _waitingSince = Stopwatch.GetTimestamp();
-        UpdateSerialStatus(_padStatus!, reason);
-        Release(token);
+        if (interrupted)
+            _waitingSince = _waitClock.GetTimestamp();
+        UpdateSerialStatus(_padStatus!, interrupted ? reason : null);
     }
 
     private void UpdateSerialStatus(PokeldnStatus status, string? interruption)
@@ -372,7 +487,7 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
             text = "手柄握手完成，可运行";
         else
         {
-            int seconds = (int)Stopwatch.GetElapsedTime(_waitingSince).TotalSeconds;
+            int seconds = (int)_waitClock.GetElapsedTime(_waitingSince).TotalSeconds;
             string phase = status.BlueRetro?.Phase switch
             {
                 0 => "蓝牙初始化",
@@ -386,7 +501,8 @@ internal sealed class PokeldnConnection(string endpoint, IPokeldnTransport trans
             };
             string? fault = interruption ?? (status.BlueRetro is { Fault: > 0 } detail ? FaultText(detail.Fault) : null);
             if (fault != null) phase += $"，{fault}";
-            text = seconds >= 10 ? $"单片机在线，本次回连超时（已等 {seconds} 秒，{phase}）"
+            if (_serialIssue != null && _serialIssue != fault) phase += $"，串口响应待恢复";
+            text = seconds >= BlueRetroWaitSeconds ? $"单片机在线，回连超过 120 秒，仍在监听（已等 {seconds} 秒，{phase}）"
                 : $"单片机在线，等待 BlueRetro（已等 {seconds} 秒，{phase}）";
         }
 
