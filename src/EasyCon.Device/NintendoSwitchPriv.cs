@@ -13,6 +13,7 @@ public partial class NintendoSwitch
     {
         lock (this)
         {
+            if (clientCon?.UsesOrderedReports == true && !clientCon.InputReady) return;
             _keystrokes.Clear();
             _reset = false;
             _report.Button = report.Button;
@@ -21,7 +22,10 @@ public partial class NintendoSwitch
             _report.LY = report.LY;
             _report.RX = report.RX;
             _report.RY = report.RY;
-            Signal();
+            if (clientCon?.UsesOrderedReports == true)
+                clientCon.WriteReport(_report);
+            else
+                Signal();
         }
     }
 

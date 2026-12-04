@@ -453,7 +453,15 @@ public partial class MainWindowViewModel : ViewModelBase
         CloseScriptCommand = new RelayCommand(CloseScript);
         FormatScriptCommand = new AsyncRelayCommand(FormatScriptAsync);
         OpenEditorCommand = new RelayCommand(OpenEditor, CanOpenEditor);
-        RunScriptCommand = new AsyncRelayCommand(RunScriptAsync);
+        AsyncRelayCommand runScript = new(RunScriptAsync, CanRunScript);
+        RunScriptCommand = runScript;
+        _deviceService.ConnectionStateChanged += () => uiDispatcher.Post(runScript.NotifyCanExecuteChanged);
+        Switch.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(SwitchConnectionViewModel.IsConnectingNintendoSwitch))
+                runScript.NotifyCanExecuteChanged();
+        };
+        _scriptService.IsRunningChanged += _ => uiDispatcher.Post(runScript.NotifyCanExecuteChanged);
         ClearLogCommand = new RelayCommand(ClearLog);
         DropFileCommand = new RelayCommand<string>(DropFile);
         StartRecordCommand = new RelayCommand(StartRecord);
@@ -557,6 +565,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
         Capture.SelectedCaptureType = UserSettingsService.NormalizeCaptureType(cfg.CaptureProfile?.Backend ?? cfg.CaptureType);
         _captureService.Normalization = cfg.CaptureProfile?.Normalization;
+        if (_deviceService.GetDevice() is { } device) device.PreferredPokeldnPort = cfg.PreferredPokeldnPort;
         Switch.SelectedSerialPort = cfg.ControllerProfile?.Endpoint;
         Capture.SelectedCaptureSource = cfg.CaptureProfile?.DisplayKey;
         if (Switch.SelectedSerialPort != null && !Switch.SerialPortOptions.Contains(Switch.SelectedSerialPort)) Switch.SerialPortOptions.Add(Switch.SelectedSerialPort);
@@ -596,6 +605,7 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         cfg.CaptureType = Capture.SelectedCaptureType ?? "ANY";
         cfg.ControllerProfile = ControllerProfile.FromEndpoint(Switch.SelectedSerialPort);
+        cfg.PreferredPokeldnPort = _deviceService.GetDevice()?.PreferredPokeldnPort;
         CaptureSourceDescriptor? source = _captureService.DescribeSelection(Capture.SelectedCaptureSource);
         if (source != null || cfg.CaptureProfile?.DisplayKey != Capture.SelectedCaptureSource || cfg.CaptureProfile?.Backend != cfg.CaptureType)
             cfg.CaptureProfile = new CaptureProfile(source, source?.Index, cfg.CaptureType, _captureService.Normalization, Capture.SelectedCaptureSource);
@@ -1309,6 +1319,9 @@ public partial class MainWindowViewModel : ViewModelBase
         _settings.ScheduleSave(CollectUserSettings);
     }
 
+    private bool CanRunScript() => _scriptService.IsRunning
+        || (!Switch.IsConnectingNintendoSwitch && (!_deviceService.BoardConnected || _deviceService.IsConnected));
+
     private async Task RunScriptAsync()
     {
         try
@@ -1318,6 +1331,8 @@ public partial class MainWindowViewModel : ViewModelBase
                 _scriptService.Stop();
                 return;
             }
+
+            if (!CanRunScript()) return;
 
             string[]? args = null;
             if (HasArgsShebang(EditorText))

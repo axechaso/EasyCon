@@ -40,6 +40,8 @@ public sealed class HostRunCoordinator(IControllerSession controller, FrameHub? 
             execute(scope);
             scope.Token.ThrowIfCancellationRequested();
             if (scope.BusinessError != null) { status = "Failed"; error = scope.BusinessError; }
+            else scope.DrainInput();
+            scope.Token.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException)
         {
@@ -200,6 +202,12 @@ public sealed class HostRunScope : IDisposable
         if (_frames?.CaptureConnected == true) RequireCapture();
         Token.ThrowIfCancellationRequested();
         return _frames != null ? _frames.AcquireLatest() : fallback();
+    }
+
+    internal void DrainInput()
+    {
+        if (_input != null)
+            _input.Owner.DrainReports(_input.Token);
     }
 
     internal CleanupStatus Finish()

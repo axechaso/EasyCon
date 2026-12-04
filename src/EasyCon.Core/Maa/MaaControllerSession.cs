@@ -30,6 +30,14 @@ public sealed class MaaControllerSession : IControllerSession
     }
 
     public bool InputConnected => _pad.IsConnected;
+    public void StartInputTrace() => _pad.StartInputTrace();
+    public string? EndInputTrace() => _pad.EndInputTrace();
+    public bool BoardConnected => _pad.BoardConnected;
+    public string? PreferredPokeldnPort { get => _pad.PreferredPokeldnPort; set => _pad.PreferredPokeldnPort = value; }
+    public string? InputStatus => _pad.InputStatus;
+    public event Action<bool>? InputStateChanged { add => _pad.InputStateChanged += value; remove => _pad.InputStateChanged -= value; }
+
+    internal void DrainReports(CancellationToken token) => _pad.DrainReports(token);
     public bool SupportsLegacyCommands => _pad.SupportsLegacyCommands;
     public string? FirmwareName => _pad.FirmwareName;
     public string? FirmwareVersion => _pad.FirmwareVersion;
@@ -82,7 +90,7 @@ public sealed class MaaControllerSession : IControllerSession
                     RenewManual();
                     ControllerReply reply = _manual.Send(new() { Op = "device.connect", Port = port }, default);
                     ControllerConnectResult result = Enum.Parse<ControllerConnectResult>(reply.Value!);
-                    if (result == ControllerConnectResult.Success &&
+                    if (result == ControllerConnectResult.Success && !_pad.HasOrderedReports &&
                         (_manual.Native.LinkStart().Wait() != MaaJobStatus.Succeeded || !_manual.IsInitialized))
                         return ControllerConnectResult.Error;
                     return result;
@@ -139,7 +147,10 @@ public sealed class MaaControllerSession : IControllerSession
                     if ((_manual.HasNative || LastCleanup != CleanupStatus.Written) && !_manual.ReleaseInput())
                         throw new ControllerOperationException("ReleaseUnconfirmed", "手动输入中性报告未确认");
                     InputOwner previous = _pad.CurrentOwner;
+                    long connectionEpoch = ConnectionEpoch;
                     InputOwner owner = _pad.Transfer(runId, token);
+                    if (!InputConnected || (expectedConnectionEpoch ?? connectionEpoch) != ConnectionEpoch)
+                        owner.CancelForDeviceLoss();
                     _manual.Dispose();
                     previous.Dispose();
                     ControllerRunLease run = new(this, owner, new MaaControllerBinding(_pad, owner));

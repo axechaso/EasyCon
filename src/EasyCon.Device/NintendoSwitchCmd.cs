@@ -16,6 +16,14 @@ public partial class NintendoSwitch
     public bool SupportsLegacyCommands => clientCon?.SupportsLegacyCommands == true;
     public string? FirmwareName => clientCon?.FirmwareName;
     public string? FirmwareVersion => clientCon?.FirmwareVersion;
+    public bool InputReady => clientCon?.InputReady == true;
+    public bool HasOrderedReports => clientCon?.UsesOrderedReports == true;
+    public void StartInputTrace() => clientCon?.StartInputTrace();
+    public string? EndInputTrace() => clientCon?.EndInputTrace();
+    public bool ReportsDrained => clientCon?.ReportsDrained == true;
+    public string? InputStatus => clientCon?.InputStatus;
+    public event Action<bool>? InputStateChanged;
+
     public bool? ConsoleConnected => clientCon?.ConsoleConnected;
     public string? LastConnectionError { get; private set; }
 
@@ -55,6 +63,19 @@ public partial class NintendoSwitch
                 }
                 StatusChanged?.Invoke(status);
             }
+        };
+        connection.InputStateChanged += interrupted =>
+        {
+            if (!ReferenceEquals(clientCon, connection)) return;
+            if (interrupted)
+            {
+                lock (this)
+                {
+                    _report.Reset();
+                    _leftStick = _rightStick = _hat = DirectionKey.None;
+                }
+            }
+            InputStateChanged?.Invoke(interrupted);
         };
         connection.StatusChanged += statuschanged;
         try
@@ -100,7 +121,9 @@ public partial class NintendoSwitch
         {
             if (status == Status.Error) written.TrySetResult(false);
         }
-        connection.BytesSent += OnWritten;
+        void OnReleased() => written.TrySetResult(true);
+        if (connection.UsesOrderedReports) connection.InputReleased += OnReleased;
+        else connection.BytesSent += OnWritten;
         connection.StatusChanged += OnStatus;
         try
         {
@@ -110,7 +133,8 @@ public partial class NintendoSwitch
         catch (TimeoutException) { return false; }
         finally
         {
-            connection.BytesSent -= OnWritten;
+            if (connection.UsesOrderedReports) connection.InputReleased -= OnReleased;
+            else connection.BytesSent -= OnWritten;
             connection.StatusChanged -= OnStatus;
         }
     }

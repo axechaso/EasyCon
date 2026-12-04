@@ -14,6 +14,12 @@ public enum CleanupStatus { NotRequired, Written, ReleaseUnconfirmed }
 public interface IControllerSession : IReporter, IDisposable
 {
     bool InputConnected { get; }
+    void StartInputTrace() { }
+    string? EndInputTrace() => null;
+    bool BoardConnected => InputConnected;
+    string? PreferredPokeldnPort { get => null; set { } }
+    string? InputStatus => null;
+    event Action<bool>? InputStateChanged { add { } remove { } }
     bool SupportsLegacyCommands => true;
     string? FirmwareName => null;
     string? FirmwareVersion => null;

@@ -29,6 +29,38 @@ public class PokeldnSerialTests
         Assert.That(port.Writes[2], Is.EqualTo(Convert.FromHexString("A55A09000104000880808080000D")));
     }
 
+    [Test]
+    public void ReadyStatus_DecodesBootsGenerationAndDrain_WhileOldStatusStaysCompatible()
+    {
+        byte[] shortStatus = [1, 0, 0, 0, 0];
+        Assert.That(PokeldnProtocol.ParseStatus(shortStatus).InputReady, Is.True);
+
+        byte[] stock = [.. new byte[14], .. Encoding.ASCII.GetBytes("1.3.0"), 0, 0, 0, 0x34, 0x12];
+        stock[0] = 1;
+        Assert.That(PokeldnProtocol.ParseStatus(stock).InputReady, Is.True);
+
+        byte[] extension = [0x42, 0x52, 1, 4, 2, 0, 0x78, 0x56, 0xEF, 0xCD, 0xAB, 0x90];
+        PokeldnStatus waiting = PokeldnProtocol.ParseStatus([.. stock, .. extension]);
+        Assert.That(waiting.InputReady, Is.False);
+        Assert.That(waiting.Boots, Is.EqualTo(0x1234));
+        Assert.That(waiting.BlueRetro, Is.EqualTo(new PokeldnBlueRetroStatus(4, 2, false, false, 0x5678, 0x90ABCDEF)));
+        extension[5] = 3;
+        PokeldnStatus ready = PokeldnProtocol.ParseStatus([.. stock, .. extension]);
+        Assert.That(ready.InputReady, Is.True);
+        Assert.That(ready.BlueRetro!.Drained, Is.True);
+        byte[] counters = [0x48, 0x44, 1, 0, 50, 0, 0, 0, 50, 0, 0, 0, 49, 0, 0, 0, 49, 0, 0, 0, 1, 0, 0, 0];
+        Assert.That(PokeldnProtocol.ParseStatus([.. stock, .. extension, .. counters]).Counters,
+            Is.EqualTo(new PokeldnHidCounters(50, 50, 49, 49, 1)));
+        Assert.That(PokeldnProtocol.ParseStatus([.. stock, .. extension, .. counters[..^1]]).Counters, Is.Null);
+        byte[] aKeys = [0x41, 0x4B, 1, 0, 0x78, 0x56, 0x34, 0x12, 0xEF, 0xCD, 0xAB, 0x90];
+        Assert.That(PokeldnProtocol.ParseStatus([.. stock, .. extension, .. counters, .. aKeys]).AKeyCounters,
+            Is.EqualTo(new PokeldnAKeyCounters(0x12345678, 0x90ABCDEF)));
+        Assert.That(PokeldnProtocol.ParseStatus([.. stock, .. extension, .. counters]).AKeyCounters, Is.Null);
+        Assert.That(PokeldnProtocol.ParseStatus([.. stock, .. extension, .. counters, .. aKeys[..^1]]).AKeyCounters, Is.Null);
+        aKeys[2] = 2;
+        Assert.That(PokeldnProtocol.ParseStatus([.. stock, .. extension, .. counters, .. aKeys]).AKeyCounters, Is.Null);
+    }
+
     [TestCase((byte)255, "-1")]
     [TestCase((byte)254, "-2")]
     public void NegativeAck_IsAnError(byte result, string message)
@@ -36,7 +68,7 @@ public class PokeldnSerialTests
         using FirmwarePort port = new() { Result = result };
         using PokeldnSerialTransport transport = new(port);
         transport.Connect(CancellationToken.None);
-        IOException? error = Assert.Throws<IOException>(() => transport.Stop(CancellationToken.None));
+        IOException? error = Assert.Throws<PokeldnRejectedException>(() => transport.Stop(CancellationToken.None));
         Assert.That(error!.Message, Does.Contain(message));
     }
 

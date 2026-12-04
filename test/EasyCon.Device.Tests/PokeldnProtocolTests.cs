@@ -85,13 +85,13 @@ public class PokeldnProtocolTests
     }
 
     [Test]
-    public void Status_DecodesVersionWithoutBootDiagnostics()
+    public void Status_DecodesVersionAndOptionalBootCount()
     {
         byte[] payload = [1, 10, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 4, 0,
             .. Encoding.ASCII.GetBytes("1.3.0"), 0, 1, 5, 2, 0];
-        Assert.That(PokeldnProtocol.ParseStatus(payload), Is.EqualTo(new PokeldnStatus(true, true, "1.3.0")));
+        Assert.That(PokeldnProtocol.ParseStatus(payload), Is.EqualTo(new PokeldnStatus(true, true, "1.3.0", Boots: 2)));
         Assert.That(PokeldnProtocol.ParseStatus([0, 0, 0, 0, 0]), Is.EqualTo(new PokeldnStatus(false, false, "")));
-        Assert.Throws<IOException>(() => PokeldnProtocol.ParseStatus([0, 0]));
-        Assert.Throws<IOException>(() => PokeldnProtocol.ParseStatus([2, 0, 0, 0, 0]));
+        Assert.Throws<PokeldnProtocolException>(() => PokeldnProtocol.ParseStatus([0, 0]));
+        Assert.Throws<PokeldnProtocolException>(() => PokeldnProtocol.ParseStatus([2, 0, 0, 0, 0]));
     }
 }

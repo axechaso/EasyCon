@@ -1,6 +1,7 @@
 name: CI Develop
 
 on:
+  workflow_dispatch:
   workflow_run:
     workflows: ["Auto Fix Format"]
     types:
@@ -15,7 +16,7 @@ on:
       - 'README*'
       - 'CHANGELOG*'
   push:
-    branches: [dev]
+    branches: [dev, fix/170-pokeldn-blueretro]
     paths-ignore:
       - '**.md'
       - 'docs/**'

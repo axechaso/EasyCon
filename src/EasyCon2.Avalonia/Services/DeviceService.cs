@@ -15,6 +15,8 @@ public class DeviceService : IDeviceService, IDisposable
     private bool _showDebugInfo;
 
     public bool IsConnected => _nintendoSwitch.InputConnected;
+    public bool BoardConnected => _nintendoSwitch.BoardConnected;
+    public string? InputStatus => _nintendoSwitch.InputStatus;
     public bool SupportsLegacyCommands => _nintendoSwitch.SupportsLegacyCommands;
     public bool ShowDebugInfo
     {
@@ -50,6 +52,7 @@ public class DeviceService : IDeviceService, IDisposable
         _logService = logService;
         _nintendoSwitch = controller;
         _nintendoSwitch.StatusChanged += OnStatusChanged;
+        _nintendoSwitch.InputStateChanged += OnInputStateChanged;
     }
 
     public string[] GetAvailablePorts() => ECCore.GetDeviceNames().ToArray();
@@ -61,8 +64,7 @@ public class DeviceService : IDeviceService, IDisposable
         {
             _isConnected = true;
             _logService.AddLog($"手柄协议: {_nintendoSwitch.FirmwareName} {_nintendoSwitch.FirmwareVersion}");
-            if (_nintendoSwitch.ConsoleConnected == false)
-                _logService.AddLog("已连接手柄板，NS 尚未接管手柄；请检查 USB 连接或在 NS 的更改握法/顺序中配对。");
+            if (InputStatus is { } status) _logService.AddLog(status);
             ConnectionStateChanged?.Invoke();
             return true;
         }
@@ -99,6 +101,7 @@ public class DeviceService : IDeviceService, IDisposable
 
     public string? AutoConnect()
     {
+        if (BoardConnected) return _nintendoSwitch.InputEndpoint;
         var ports = GetAvailablePorts();
         foreach (var port in ports)
         {
@@ -162,15 +165,29 @@ public class DeviceService : IDeviceService, IDisposable
         _logService.AddLog($"{port} << {string.Join(" ", bytes.Select(b => b.ToString("X2")))}");
     }
 
+    private void OnInputStateChanged(bool interrupted)
+    {
+        if (interrupted && InputStatus is { } status)
+            Dispatcher.UIThread.Post(() => _logService.AddLog(status));
+        ConnectionStateChanged?.Invoke();
+    }
+
     private void OnStatusChanged(Status status)
     {
-        if (_isConnected && !_nintendoSwitch.IsConnected())
+        if (status == Status.Connected)
+        {
+            _isConnected = true;
+            ConnectionStateChanged?.Invoke();
+        }
+        else if (status == Status.Error && _isConnected && !BoardConnected)
         {
             _isConnected = false;
             Dispatcher.UIThread.Post(() =>
             {
                 ConnectionLost?.Invoke();
-                _logService.AddLog("单片机已从外部断开");
+                ConnectionStateChanged?.Invoke();
+                string? error = _nintendoSwitch.LastConnectionError;
+                _logService.AddLog(string.IsNullOrEmpty(error) ? "单片机串口已断开" : $"单片机串口已断开（{error}）");
             });
         }
     }

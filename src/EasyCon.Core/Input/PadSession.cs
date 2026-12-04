@@ -15,7 +15,8 @@ internal sealed class PadSession : IDisposable
     private SourceOwnership? _ownership;
     private InputOwner _owner;
     private long _epoch;
-    private bool _ready;
+    private volatile bool _ready;
+    private long _connectionEpoch;
     private bool _disposed;
 
     public PadSession() : this(new NintendoSwitch()) { }
@@ -29,14 +30,46 @@ internal sealed class PadSession : IDisposable
             {
                 bool wasReady = _ready;
                 _ready = false;
-                InputOwner owner = CurrentOwner;
-                if (wasReady || owner.RunId != null) owner.Cancel(RunCancellationReason.DeviceLost);
+                InputOwner owner = Volatile.Read(ref _owner);
+                if (wasReady || owner.RunId != null) owner.CancelForDeviceLoss();
             }
             StatusChanged?.Invoke(status);
         };
+        _device.InputStateChanged += interrupted =>
+        {
+            if (interrupted)
+            {
+                Interlocked.Increment(ref _connectionEpoch);
+                InputOwner owner = Volatile.Read(ref _owner);
+                if (owner.RunId != null) owner.CancelForDeviceLoss();
+            }
+            InputStateChanged?.Invoke(interrupted);
+        };
     }
 
-    public bool IsConnected => _ready && _device.IsConnected();
+    public bool IsConnected => _ready && _device.InputReady;
+    public bool BoardConnected => _device.IsConnected();
+    public void StartInputTrace() => _device.StartInputTrace();
+    public string? EndInputTrace() => _device.EndInputTrace();
+    public bool HasOrderedReports => _device.HasOrderedReports;
+    public string? PreferredPokeldnPort { get => _device.PreferredPokeldnPort; set => _device.PreferredPokeldnPort = value; }
+    public string? InputStatus => _device.InputStatus;
+    public event Action<bool>? InputStateChanged;
+
+    public void DrainReports(CancellationToken token)
+    {
+        if (!_device.HasOrderedReports) return;
+        Stopwatch timeout = Stopwatch.StartNew();
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!IsConnected) throw new ControllerOperationException("InputDisconnected", "手柄连接已断开");
+            if (_device.ReportsDrained) return;
+            if (timeout.ElapsedMilliseconds >= 450)
+                throw new ControllerOperationException("InputDrainTimeout", "等待最后一批输入发送完成超时");
+            token.WaitHandle.WaitOne(5);
+        }
+    }
     public bool SupportsLegacyCommands => _device.SupportsLegacyCommands;
     public string? FirmwareName => _device.FirmwareName;
     public string? FirmwareVersion => _device.FirmwareVersion;
@@ -45,7 +78,7 @@ internal sealed class PadSession : IDisposable
     public string? Endpoint { get; private set; }
     public long InputEpoch { get { lock (_gate) return _owner.Epoch; } }
     public bool HeldByUser { get; private set; }
-    public long ConnectionEpoch { get; private set; }
+    public long ConnectionEpoch => Interlocked.Read(ref _connectionEpoch);
     public InputOwner CurrentOwner { get { lock (_gate) return _owner; } }
     public CleanupStatus LastCleanup { get; private set; }
     public event LogHandler Log { add => _device.Log += value; remove => _device.Log -= value; }
@@ -84,7 +117,7 @@ internal sealed class PadSession : IDisposable
             Validate(owner, cleanup: true);
             bool written = _device.ResetAndWaitForWriteAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
             LastCleanup = written ? CleanupStatus.Written : CleanupStatus.ReleaseUnconfirmed;
-            if (!written) _ready = false;
+            if (!written && !_device.HasOrderedReports) _ready = false;
             return written;
         }
     }
@@ -97,7 +130,7 @@ internal sealed class PadSession : IDisposable
         if (command.Op == "device.connect")
         {
             _ready = false;
-            ConnectionEpoch++;
+            Interlocked.Increment(ref _connectionEpoch);
             _device.Disconnect();
             Endpoint = null;
             HeldByUser = false;
@@ -118,7 +151,8 @@ internal sealed class PadSession : IDisposable
                 }
                 Endpoint = endpoint;
                 HeldByUser = true;
-                _ready = Release(owner);
+                _ready = _device.HasOrderedReports || Release(owner);
+                if (_device.HasOrderedReports) InputStateChanged?.Invoke(false);
                 return new(command.RequestId, true, Completion: _ready ? InputCompletion.Written : InputCompletion.Accepted,
                     Value: (_ready ? ControllerConnectResult.Success : ControllerConnectResult.ReleaseUnconfirmed).ToString());
             }
@@ -134,7 +168,7 @@ internal sealed class PadSession : IDisposable
             bool written = Release(owner);
             _ready = false;
             HeldByUser = false;
-            ConnectionEpoch++;
+            Interlocked.Increment(ref _connectionEpoch);
             _device.Disconnect();
             _ownership?.Dispose(); _ownership = null;
             Endpoint = null;
@@ -259,5 +293,12 @@ internal sealed class InputOwner : IDisposable
         try { _cancellation.Cancel(); }
         catch (ObjectDisposedException) { }
     }
+    public void CancelForDeviceLoss()
+    {
+        Reason ??= RunCancellationReason.DeviceLost;
+        try { _ = _cancellation.CancelAsync(); }
+        catch (ObjectDisposedException) { }
+    }
+
     public void Dispose() => _cancellation.Dispose();
 }

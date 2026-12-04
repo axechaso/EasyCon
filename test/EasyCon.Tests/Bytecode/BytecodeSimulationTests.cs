@@ -1,3 +1,4 @@
+using EasyCon.Core.Hosting;
 using EasyCon.Core.Runner;
 using EasyCon.Script;
 using EasyCon.Script.Bytecode;
@@ -15,6 +16,38 @@ namespace EasyCon.Tests.Bytecode;
 [TestFixture]
 public class BytecodeSimulationTests
 {
+    [Test]
+    public void FiftyRightLeftCycles_DesktopVmUsesOnePulsePerDirectionAndExpectedWaits()
+    {
+        const string source = """
+            FOR 50
+                WAIT 1000
+                RIGHT 150
+                WAIT 850
+                LEFT 150
+                WAIT 850
+            NEXT
+            """;
+        CompileResult compile = Compilation.CompileSource(source, ScriptCompileProfiles.Interactive());
+        Assert.That(compile.Diagnostics.Where(d => d.IsError), Is.Empty);
+        Assert.That(compile.Image, Is.Not.Null);
+
+        List<(GamePadKey Key, int Duration, int Start)> pulses = [];
+        List<int> waits = [];
+        int planned = 0;
+        EcxHost host = new()
+        {
+            WaitMs = milliseconds => { waits.Add(milliseconds); planned += milliseconds; },
+            Key = (key, duration) => { pulses.Add(((GamePadKey)key, duration, planned)); planned += duration; },
+            KeyState = (_, _) => Assert.Fail("Timed direction should produce a single pulse callback")
+        };
+        Assert.That(PcInterpreter.Run(compile.Image!, host, out _), Is.EqualTo(EcxInterpreter.OK));
+        Assert.That(waits, Is.EqualTo(Enumerable.Range(0, 50).SelectMany(_ => new[] { 1000, 850, 850 })));
+        Assert.That(pulses, Is.EqualTo(Enumerable.Range(0, 50).SelectMany(round =>
+            new[] { (GamePadKey.RIGHT, 150, 1000 + 3000 * round), (GamePadKey.LEFT, 150, 2000 + 3000 * round) })));
+        Assert.That(planned, Is.EqualTo(150000));
+    }
+
     // ---------- 管线辅助 ----------
 
     static CompileResult Compile(string source, string fileName = "probe.ecs")

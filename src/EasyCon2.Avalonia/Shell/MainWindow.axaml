@@ -646,6 +646,9 @@
                                      Classes.connected="{Binding Switch.IsNintendoSwitchConnected}"
                                      Classes.disconnected="{Binding !Switch.IsNintendoSwitchConnected}"/>
                             <TextBlock Text="{Binding Switch.NintendoSwitchStatus}"
+                                       MaxWidth="130"
+                                       TextWrapping="Wrap"
+                                       ToolTip.Tip="{Binding Switch.NintendoSwitchStatus}"
                                        FontSize="12"
                                        FontWeight="Bold"
                                        Classes="connection-status"
@@ -1148,7 +1151,10 @@
                                              Classes.connected="{Binding Switch.IsNintendoSwitchConnected}"
                                              Classes.disconnected="{Binding !Switch.IsNintendoSwitchConnected}"/>
                                     <TextBlock Classes="status-pill-text"
-                                               Text="{Binding Switch.NintendoSwitchStatus}"/>
+                                               Text="{Binding Switch.NintendoSwitchStatus}"
+                                               MaxWidth="130"
+                                               TextWrapping="Wrap"
+                                               ToolTip.Tip="{Binding Switch.NintendoSwitchStatus}"/>
                                 </StackPanel>
                             </Border>
                         </Grid>
