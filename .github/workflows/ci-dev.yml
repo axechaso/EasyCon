@@ -1,6 +1,7 @@
 name: CI Develop
 
 on:
+  workflow_dispatch:
   workflow_run:
     workflows: ["Auto Fix Format"]
     types:
