@@ -2,6 +2,7 @@ namespace EasyCon.Core.Config;
 
 public record ConfigState
 {
+    public string? PreferredPokeldnPort { get; set; }
     public const string DefaultWelcomeText = "欢迎使用 easycon";
 
     public string CaptureType { get; set; } = "ANY";

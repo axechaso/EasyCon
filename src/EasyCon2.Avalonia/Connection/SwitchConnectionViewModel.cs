@@ -69,7 +69,10 @@ public partial class SwitchConnectionViewModel : ObservableObject
     /// <summary>语言切换后重算快照文本：状态保持当前状态不变，按钮按连接状态取对应文案。</summary>
     public void RefreshLocalizedTexts()
     {
-        SetSwitchStatus(_switchStatusKey);
+        if (_deviceService.BoardConnected && _deviceService.InputStatus is { } status)
+            NintendoSwitchStatus = status;
+        else
+            SetSwitchStatus(_switchStatusKey);
         NintendoSwitchButtonText = L10nBridge.T(IsNintendoSwitchConnected
             ? "Text.Btn.DisconnectSwitch"
             : "Text.Btn.ConnectSwitch");
@@ -113,9 +116,12 @@ public partial class SwitchConnectionViewModel : ObservableObject
     /// <summary>以 <see cref="IDeviceService.IsConnected"/> 为唯一事实源刷新面板状态。</summary>
     private void SyncFromService()
     {
-        var connected = _deviceService.IsConnected;
+        bool connected = _deviceService.BoardConnected;
+        if (!connected && (IsConnectingNintendoSwitch || _switchStatusKey == "Text.Status.Disconnected")) return;
         IsNintendoSwitchConnected = connected;
         SetSwitchStatus(connected ? "Text.Status.Connected" : "Text.Status.NotConnected");
+        if (connected && _deviceService.InputStatus is { } status)
+            NintendoSwitchStatus = status;
         NintendoSwitchButtonText = connected
             ? L10nBridge.T("Text.Btn.DisconnectSwitch")
             : L10nBridge.T("Text.Btn.ConnectSwitch");
@@ -157,9 +163,7 @@ public partial class SwitchConnectionViewModel : ObservableObject
                         IsConnectingNintendoSwitch = false;
                         if (ok)
                         {
-                            IsNintendoSwitchConnected = true;
-                            SetSwitchStatus("Text.Status.Connected");
-                            NintendoSwitchButtonText = L10nBridge.T("Text.Btn.DisconnectSwitch");
+                            SyncFromService();
                             _logService.AddLog(string.Format(L10nBridge.T("Text.Msg.ConnectSwitchOk"), port));
                         }
                         else
@@ -199,10 +203,8 @@ public partial class SwitchConnectionViewModel : ObservableObject
                     IsConnectingNintendoSwitch = false;
                     if (connectedPort != null)
                     {
-                        IsNintendoSwitchConnected = true;
                         SelectedSerialPort = connectedPort;
-                        SetSwitchStatus("Text.Status.Connected");
-                        NintendoSwitchButtonText = L10nBridge.T("Text.Btn.DisconnectSwitch");
+                        SyncFromService();
                         _logService.AddLog(string.Format(L10nBridge.T("Text.Msg.AutoConnectOk"), connectedPort));
                     }
                     else

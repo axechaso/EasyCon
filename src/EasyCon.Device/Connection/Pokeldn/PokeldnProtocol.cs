@@ -21,6 +21,15 @@ internal static class PokeldnProtocol
         report.LX, report.LY, report.RX, report.RY, 0
     ];
 
+    internal static byte[] GuardReport(byte[] report, PokeldnBlueRetroStatus status)
+    {
+        byte[] guarded = new byte[14];
+        report.CopyTo(guarded, 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(guarded.AsSpan(8), status.Session);
+        BinaryPrimitives.WriteUInt32LittleEndian(guarded.AsSpan(10), status.FaultGeneration);
+        return guarded;
+    }
+
     internal static byte[] Frame(byte kind, ReadOnlySpan<byte> payload)
     {
         if (payload.Length >= MaxBodyLength)
@@ -44,17 +53,34 @@ internal static class PokeldnProtocol
             throw new IOException("pokeldn-pad 返回了无效的状态报文。");
         bool playing = payload.Length >= 14 && payload[5] != 0;
         string version = "";
+        PokeldnBlueRetroStatus? blueRetro = null;
+        ushort? boots = null;
         if (payload.Length > 14)
         {
             ReadOnlySpan<byte> text = payload[14..];
             int end = text.IndexOf((byte)0);
             version = Encoding.UTF8.GetString(end < 0 ? text : text[..end]);
+            if (end >= 0 && text.Length >= end + 5)
+                boots = BinaryPrimitives.ReadUInt16LittleEndian(text[(end + 3)..]);
+            if (end >= 0 && text.Length >= end + 17)
+            {
+                ReadOnlySpan<byte> extension = text[(end + 5)..];
+                if (extension[..3].SequenceEqual("BR\u0001"u8))
+                    blueRetro = new(extension[3], extension[4], (extension[5] & 1) != 0, (extension[5] & 2) != 0,
+                        BinaryPrimitives.ReadUInt16LittleEndian(extension[6..]),
+                        BinaryPrimitives.ReadUInt32LittleEndian(extension[8..]));
+            }
         }
-        return new PokeldnStatus(payload[0] != 0, playing, version);
+        return new PokeldnStatus(payload[0] != 0, playing, version, blueRetro, boots);
     }
 }
 
-internal sealed record PokeldnStatus(bool Mounted, bool Playing, string Version);
+internal sealed record PokeldnStatus(bool Mounted, bool Playing, string Version, PokeldnBlueRetroStatus? BlueRetro = null, ushort? Boots = null)
+{
+    internal bool InputReady => Mounted && (BlueRetro?.Ready ?? true);
+}
+
+internal sealed record PokeldnBlueRetroStatus(byte Phase, byte Fault, bool Ready, bool Drained, ushort Session, uint FaultGeneration);
 internal sealed record PokeldnFrame(byte Kind, byte[] Payload);
 
 /// <summary>允许串口分片、粘包和开机日志；校验失败后重新查找帧头。</summary>

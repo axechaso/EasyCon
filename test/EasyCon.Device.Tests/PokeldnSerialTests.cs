@@ -29,6 +29,27 @@ public class PokeldnSerialTests
         Assert.That(port.Writes[2], Is.EqualTo(Convert.FromHexString("A55A09000104000880808080000D")));
     }
 
+    [Test]
+    public void ReadyStatus_DecodesBootsGenerationAndDrain_WhileOldStatusStaysCompatible()
+    {
+        byte[] shortStatus = [1, 0, 0, 0, 0];
+        Assert.That(PokeldnProtocol.ParseStatus(shortStatus).InputReady, Is.True);
+
+        byte[] stock = [.. new byte[14], .. Encoding.ASCII.GetBytes("1.3.0"), 0, 0, 0, 0x34, 0x12];
+        stock[0] = 1;
+        Assert.That(PokeldnProtocol.ParseStatus(stock).InputReady, Is.True);
+
+        byte[] extension = [0x42, 0x52, 1, 4, 2, 0, 0x78, 0x56, 0xEF, 0xCD, 0xAB, 0x90];
+        PokeldnStatus waiting = PokeldnProtocol.ParseStatus([.. stock, .. extension]);
+        Assert.That(waiting.InputReady, Is.False);
+        Assert.That(waiting.Boots, Is.EqualTo(0x1234));
+        Assert.That(waiting.BlueRetro, Is.EqualTo(new PokeldnBlueRetroStatus(4, 2, false, false, 0x5678, 0x90ABCDEF)));
+        extension[5] = 3;
+        PokeldnStatus ready = PokeldnProtocol.ParseStatus([.. stock, .. extension]);
+        Assert.That(ready.InputReady, Is.True);
+        Assert.That(ready.BlueRetro!.Drained, Is.True);
+    }
+
     [TestCase((byte)255, "-1")]
     [TestCase((byte)254, "-2")]
     public void NegativeAck_IsAnError(byte result, string message)

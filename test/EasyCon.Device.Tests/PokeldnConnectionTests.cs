@@ -35,6 +35,93 @@ public class PokeldnConnectionTests
         Assert.That(transport.Disconnected, Is.True);
     }
 
+    [Test]
+    public void SerialSubmission_PreservesSameKeyEdgesAndCompleteCombination()
+    {
+        FakeTransport transport = new();
+        TestSwitch device = new(new PokeldnSerialClient("test", transport));
+        Assert.That(device.TryConnect("fake"), Is.EqualTo(NintendoSwitch.ConnectResult.Success));
+        try
+        {
+            transport.TakeReport();
+            ECKey key = ECKeyUtil.Button(SwitchButton.A);
+            device.Down(key);
+            device.Up(key);
+            device.ApplyReport(new SwitchReport { Button = (ushort)(SwitchButton.A | SwitchButton.B), HAT = 2 });
+            device.ApplyReport(new SwitchReport());
+            device.ApplyReport(new SwitchReport());
+            Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0400088080808000")));
+            Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0000088080808000")));
+            Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0600028080808000")));
+            Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0000088080808000")));
+            Assert.That(transport.Reports.TryTake(out _, 70), Is.False);
+        }
+        finally { device.Disconnect(); }
+    }
+
+    [Test]
+    public void SerialReadiness_RequiresNeutralAckAndRejectsAReplacementSession()
+    {
+        FakeTransport transport = new()
+        {
+            PadStatus = new(true, false, "1.3.0", new(4, 0, false, false, 5, 0))
+        };
+        TestSwitch device = new(new PokeldnSerialClient("test", transport));
+        using ManualResetEventSlim lost = new(false);
+        device.InputStateChanged += interrupted => { if (interrupted) lost.Set(); };
+        Assert.That(device.TryConnect("fake"), Is.EqualTo(NintendoSwitch.ConnectResult.Success));
+        try
+        {
+            transport.TakeReport();
+            Assert.That(device.IsConnected(), Is.True);
+            Assert.That(device.InputReady, Is.False);
+            device.Down(ECKeyUtil.Button(SwitchButton.A));
+            Assert.That(transport.Reports.TryTake(out _, 70), Is.False);
+            transport.PadStatus = new(true, false, "1.3.0", new(5, 0, true, true, 5, 0));
+            Assert.That(SpinWait.SpinUntil(() => device.InputReady, 2000), Is.True);
+            Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0000088080808000")));
+            device.Down(ECKeyUtil.Button(SwitchButton.B));
+            Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0200088080808000050000000000")));
+
+            transport.PadStatus = new(true, false, "1.3.0", new(5, 6, true, true, 6, 1));
+            Assert.That(lost.Wait(2000), Is.True, "Session replacement must interrupt even if mounted never appeared false");
+            Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0000088080808000")));
+            Assert.That(SpinWait.SpinUntil(() => device.InputReady, 2000), Is.True);
+            transport.TakeReport();
+            device.Down(ECKeyUtil.Button(SwitchButton.A));
+            Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0400088080808000060001000000")));
+        }
+        finally { device.Disconnect(); }
+    }
+
+    [Test]
+    public void SerialBacklog_FailsAndReleasesWithoutSendingExpiredReport()
+    {
+        FakeTransport transport = new();
+        TestSwitch device = new(new PokeldnSerialClient("test", transport));
+        Assert.That(device.TryConnect("fake"), Is.EqualTo(NintendoSwitch.ConnectResult.Success));
+        using ManualResetEventSlim lost = new(false);
+        device.InputStateChanged += interrupted => { if (interrupted) lost.Set(); };
+        try
+        {
+            transport.TakeReport();
+            transport.BlockWrites = true;
+            device.Down(ECKeyUtil.Button(SwitchButton.A));
+            Assert.That(transport.WriteEntered.Wait(2000), Is.True);
+            device.Down(ECKeyUtil.Button(SwitchButton.B));
+            Thread.Sleep(150);
+            transport.AllowWrite.Set();
+            Assert.That(lost.Wait(2000), Is.True);
+            Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0400088080808000")));
+            Assert.That(transport.TakeReport(), Is.EqualTo(Convert.FromHexString("0000088080808000")));
+        }
+        finally
+        {
+            transport.AllowWrite.Set();
+            device.Disconnect();
+        }
+    }
+
     [TestCase(true)]
     [TestCase(false)]
     public async Task ResetConfirmation_WaitsForTransportAck_AndUsesPackedReportEvent(bool serialEntry)
@@ -239,9 +326,10 @@ public class PokeldnConnectionTests
         public ManualResetEventSlim WriteEntered { get; } = new(false);
         public ManualResetEventSlim AllowWrite { get; } = new(false);
         public int ConnectTimeoutMilliseconds => 2000;
-        public PokeldnStatus Connect(CancellationToken token) => new(true, true, "1.3.0");
+        public volatile PokeldnStatus PadStatus = new(true, false, "1.3.0");
+        public PokeldnStatus Connect(CancellationToken token) => PadStatus;
         public PokeldnStatus GetStatus(CancellationToken token)
-            => FailStatus ? throw new IOException("unplugged") : new(true, false, "1.3.0");
+            => FailStatus ? throw new IOException("unplugged") : PadStatus;
         public void SendReport(byte[] report, CancellationToken token)
         {
             if (BlockWrites)

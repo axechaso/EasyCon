@@ -59,12 +59,27 @@ public partial class NintendoSwitch : IReporter
             LastConnectionError = ex.Message;
             return ConnectResult.InvalidArgument;
         }
+        _probeEndpoint = endpoint.Address;
         ConnectResult result = ConnectResult.None;
         foreach (Func<IConnection> candidate in GetConnectionProviders().SelectMany(provider => provider.GetCandidates(endpoint)))
         {
             result = _TryConnect(candidate);
             if (result == ConnectResult.Success)
             {
+                if (endpoint.Transport == ConnectionTransport.Serial)
+                {
+                    if (clientCon!.UsesOrderedReports)
+                    {
+                        PreferredPokeldnPort = endpoint.Address;
+                        _knownPokeldnPorts.Add(endpoint.Address);
+                    }
+                    else
+                    {
+                        _knownPokeldnPorts.Remove(endpoint.Address);
+                        if (string.Equals(PreferredPokeldnPort, endpoint.Address, StringComparison.OrdinalIgnoreCase))
+                            PreferredPokeldnPort = null;
+                    }
+                }
                 source = new();
                 CancellationToken token = source.Token;
                 lock (this)
@@ -76,10 +91,11 @@ public partial class NintendoSwitch : IReporter
                     _ewh.Reset();
                 }
                 // 保留上游专用线程：Loop 会长期等待设备事件。
-                _writeLoop = Task.Factory.StartNew(() => Loop(token), CancellationToken.None,
-                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                _writeLoop = clientCon!.UsesOrderedReports ? Task.CompletedTask
+                    : Task.Factory.StartNew(() => Loop(token), CancellationToken.None,
+                        TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 Log?.Invoke($"已连接 {FirmwareName} {FirmwareVersion}");
-                if (ConsoleConnected == false)
+                if (!clientCon.UsesOrderedReports && ConsoleConnected == false)
                     Log?.Invoke("手柄固件已连接，NS 尚未接管手柄；请检查 USB 连接或在 NS 上更改握法/顺序完成配对。");
                 break;
             }
@@ -102,7 +118,13 @@ public partial class NintendoSwitch : IReporter
             Signal();
             _keystrokes.Clear();
             _leftStick = _rightStick = _hat = 0;
-            _reset = true;
+            if (clientCon?.UsesOrderedReports == true)
+            {
+                _reset = false;
+                _report.Reset();
+            }
+            else
+                _reset = true;
             clientCon?.ClearQueue();
         }
     }
@@ -112,12 +134,7 @@ public partial class NintendoSwitch : IReporter
         lock (this)
         {
             DebugKey("Down", key);
-            Signal();
-            _keystrokes[key.KeyCode] = new KeyStroke(key);
-            if (recordState == RecordState.RECORD_START)
-            {
-                operationRecords.AddRecord(_keystrokes[key.KeyCode]);
-            }
+            SubmitKey(new KeyStroke(key));
         }
     }
 
@@ -126,13 +143,26 @@ public partial class NintendoSwitch : IReporter
         lock (this)
         {
             DebugKey("Up", key);
-            Signal();
-            _keystrokes[key.KeyCode] = new KeyStroke(key, true);
-            if (recordState == RecordState.RECORD_START)
-            {
-                operationRecords.AddRecord(_keystrokes[key.KeyCode]);
-            }
+            SubmitKey(new KeyStroke(key, true));
         }
+    }
+
+    private void SubmitKey(KeyStroke stroke)
+    {
+        if (clientCon?.UsesOrderedReports == true)
+        {
+            if (!clientCon.InputReady) return;
+            if (stroke.Up) stroke.Key.Up(_report); else stroke.Key.Down(_report);
+            clientCon.WriteReport(_report);
+        }
+        else
+        {
+            _keystrokes[stroke.KeyCode] = stroke;
+            Signal();
+        }
+
+        if (recordState == RecordState.RECORD_START)
+            operationRecords.AddRecord(stroke);
     }
 
     public void LeftDirection(DirectionKey dkey, bool down)

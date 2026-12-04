@@ -14,7 +14,9 @@ public class PokeldnSerialClient : IConnection
 
     internal PokeldnSerialClient(string connStr, IPokeldnTransport transport)
     {
-        _connection = new PokeldnConnection(connStr, transport);
+        _connection = new PokeldnConnection(connStr, transport, orderedSerial: true);
+        _connection.InputStateChanged += NotifyInputStateChanged;
+        _connection.InputReleased += NotifyInputReleased;
         _connection.StatusChanged += status =>
         {
             CurrentStatus = status;
@@ -27,6 +29,10 @@ public class PokeldnSerialClient : IConnection
     public override bool SupportsLegacyCommands => false;
     public override string FirmwareName => _connection.FirmwareName;
     public override string? FirmwareVersion => _connection.FirmwareVersion;
+    public override bool UsesOrderedReports => true;
+    public override bool InputReady => _connection.InputReady;
+    public override bool ReportsDrained => _connection.ReportsDrained;
+    public override string? InputStatus => _connection.InputStatus;
     public override bool? ConsoleConnected => _connection.ConsoleConnected;
     public override string? LastError => _connection.LastError;
     public override event BytesTransferedHandler BytesSent { add => _connection.BytesSent += value; remove => _connection.BytesSent -= value; }

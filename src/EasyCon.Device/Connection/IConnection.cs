@@ -8,6 +8,8 @@ public abstract class IConnection
     public virtual event BytesTransferedHandler BytesSent;
     public virtual event BytesTransferedHandler BytesReceived;
     public virtual event StatusChangedHandler StatusChanged;
+    public virtual event Action<bool>? InputStateChanged;
+    public virtual event Action? InputReleased;
 
     public abstract Status CurrentStatus { get; protected set; }
 
@@ -16,6 +18,13 @@ public abstract class IConnection
     public virtual string FirmwareName => "EasyCon";
     public virtual string? FirmwareVersion => null;
     public virtual bool? ConsoleConnected => null;
+    public virtual bool UsesOrderedReports => false;
+    public virtual bool InputReady => CurrentStatus == Status.Connected;
+    public virtual string? InputStatus => null;
+    public virtual bool ReportsDrained => true;
+
+    protected void NotifyInputStateChanged(bool interrupted) => InputStateChanged?.Invoke(interrupted);
+    protected void NotifyInputReleased() => InputReleased?.Invoke();
     public virtual string? LastError => null;
 
     public abstract void Connect();

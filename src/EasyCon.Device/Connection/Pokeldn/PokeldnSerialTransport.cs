@@ -66,8 +66,10 @@ internal sealed class PokeldnSerialTransport(IPokeldnSerialPort port) : IPokeldn
         byte[] result = Ask(kind, payload, PokeldnProtocol.Result, token);
         if (result.Length != 1)
             throw new IOException("pokeldn-pad 返回了无效的 ACK。");
-        if (result[0] != 0)
-            throw new IOException($"pokeldn-pad 拒绝指令，错误码 {(sbyte)result[0]}。");
+        if (result[0] == 0) return;
+        PokeldnRejectedException error = new((sbyte)result[0]);
+        if (kind == PokeldnProtocol.Report) throw error;
+        throw new IOException(error.Message);
     }
 
     private byte[] Ask(byte kind, byte[] payload, byte expected, CancellationToken token)
@@ -97,3 +99,5 @@ internal sealed class PokeldnSerialTransport(IPokeldnSerialPort port) : IPokeldn
         throw new TimeoutException("pokeldn-pad 未响应串口请求；请检查手柄固件、USB 连接和串口占用。");
     }
 }
+
+internal sealed class PokeldnRejectedException(sbyte code) : IOException($"pokeldn-pad 拒绝指令，错误码 {code}。");

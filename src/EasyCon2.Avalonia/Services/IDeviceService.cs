@@ -6,6 +6,8 @@ namespace EasyCon2.Avalonia.Services;
 public interface IDeviceService
 {
     bool IsConnected { get; }
+    bool BoardConnected => IsConnected;
+    string? InputStatus => null;
     string? ActiveEndpoint => GetDevice()?.InputEndpoint;
     bool SupportsLegacyCommands => true;
     bool ShowDebugInfo { get; set; }
