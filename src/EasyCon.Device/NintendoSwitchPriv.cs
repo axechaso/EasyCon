@@ -7,6 +7,17 @@ public partial class NintendoSwitch
     readonly SwitchReport _report = new();
 
     DateTime _nextSendTime = DateTime.MinValue;
+    long _inlineAfter;
+    bool _pendingReport;
+
+    private void SendCurrent()
+    {
+        WriteReport(_report);
+        _nextSendTime = DateTime.Now.AddMilliseconds(MINIMAL_INTERVAL);
+        if (clientCon?.InlineReports == true)
+            _inlineAfter = System.Diagnostics.Stopwatch.GetTimestamp()
+                + System.Diagnostics.Stopwatch.Frequency * MINIMAL_INTERVAL / 1000;
+    }
     private readonly EventWaitHandle _ewh = new(false, EventResetMode.ManualReset);
 
     public void ApplyReport(SwitchReport report)
@@ -28,7 +39,10 @@ public partial class NintendoSwitch
     void Signal()
     {
         if (this.IsConnected())
+        {
+            _pendingReport = true;
             _ewh.Set();
+        }
     }
 
     void Loop(CancellationToken token)
@@ -102,9 +116,9 @@ public partial class NintendoSwitch
 
                 System.Diagnostics.Debug.WriteLine($"[Send {DateTime.Now:ss.fff}] {_report}");
 
-                WriteReport(_report);
-                _nextSendTime = DateTime.Now.AddMilliseconds(MINIMAL_INTERVAL);
+                _pendingReport = false;
                 _ewh.Reset();
+                SendCurrent();
             }
         }
     }
