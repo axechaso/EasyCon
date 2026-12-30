@@ -13,6 +13,8 @@ public abstract class IConnection
 
     public virtual int ConnectTimeoutMilliseconds => 1000;
     public virtual bool SupportsLegacyCommands => true;
+    internal virtual bool InlineReports => false;
+    internal virtual void MarkSubmission() { }
     public virtual string FirmwareName => "EasyCon";
     public virtual string? FirmwareVersion => null;
     public virtual bool? ConsoleConnected => null;

@@ -125,9 +125,14 @@ public partial class NintendoSwitch
 
     void WriteReport(SwitchReport report)
     {
-        Log?.Invoke($"[Send {DateTime.Now:ss.fff}] {_report}");
-
         var con = clientCon;   // 局部快照：Disconnect 可并发置 null
+        if (con?.InlineReports == true)
+        {
+            con.WriteReport(report);
+            Log?.Invoke($"[Send {DateTime.Now:ss.fff}] {_report}");
+            return;
+        }
+        Log?.Invoke($"[Send {DateTime.Now:ss.fff}] {_report}");
         con?.WriteReport(report);
     }
 

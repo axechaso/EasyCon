@@ -69,7 +69,10 @@ public partial class NintendoSwitch : IReporter
                     _report.Reset();
                     _leftStick = _rightStick = _hat = DirectionKey.None;
                     _reset = false;
+                    _pendingReport = false;
                     _ewh.Reset();
+                    _nextSendTime = DateTime.MinValue;
+                    _inlineAfter = 0;
                 }
                 // 保留上游专用线程：Loop 会长期等待设备事件。
                 _writeLoop = Task.Factory.StartNew(() => Loop(token), CancellationToken.None,
@@ -108,12 +111,7 @@ public partial class NintendoSwitch : IReporter
         lock (this)
         {
             DebugKey("Down", key);
-            Signal();
-            _keystrokes[key.KeyCode] = new KeyStroke(key);
-            if (recordState == RecordState.RECORD_START)
-            {
-                operationRecords.AddRecord(_keystrokes[key.KeyCode]);
-            }
+            Submit(key, false);
         }
     }
 
@@ -122,13 +120,34 @@ public partial class NintendoSwitch : IReporter
         lock (this)
         {
             DebugKey("Up", key);
-            Signal();
-            _keystrokes[key.KeyCode] = new KeyStroke(key, true);
-            if (recordState == RecordState.RECORD_START)
-            {
-                operationRecords.AddRecord(_keystrokes[key.KeyCode]);
-            }
+            Submit(key, true);
         }
+    }
+
+    // Called under the device lock. Never overtake a reset, a queued stroke
+    // or an ApplyReport. Rapid changes keep the normal coalescing semantics.
+    private void Submit(ECKey key, bool up)
+    {
+        IConnection connection = clientCon;
+        connection?.MarkSubmission();
+        if (connection?.InlineReports == true && !source.IsCancellationRequested
+            && connection.CurrentStatus == Status.Connected && !_reset
+            && _keystrokes.Count == 0 && System.Diagnostics.Stopwatch.GetTimestamp() >= _inlineAfter
+            && !_pendingReport)
+        {
+            if (up)
+                key.Up(_report);
+            else
+                key.Down(_report);
+            SendCurrent();
+        }
+        else
+        {
+            _keystrokes[key.KeyCode] = new KeyStroke(key, up);
+            Signal();
+        }
+        if (recordState == RecordState.RECORD_START)
+            operationRecords.AddRecord(new KeyStroke(key, up));
     }
 
     public void LeftDirection(DirectionKey dkey, bool down)
